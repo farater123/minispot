@@ -144,8 +144,12 @@ impl UserData {
         now: i64,
     ) -> Result<&Playlist, CoreError> {
         let playlist = Playlist::new(id, name, now)?;
+        let id = playlist.id.clone();
         self.playlists.push(playlist);
-        Ok(self.playlists.last().expect("just pushed"))
+        self.playlists
+            .iter()
+            .find(|p| p.id == id)
+            .ok_or_else(|| CoreError::PlaylistNotFound(id.clone()))
     }
 
     pub fn rename_playlist(&mut self, id: &str, name: &str) -> Result<(), CoreError> {

@@ -4,6 +4,8 @@
 //! no platform-specific code, so it is cheap to reuse from both binaries and to
 //! cover with unit tests.
 
+#![forbid(unsafe_code)]
+
 mod error;
 mod library;
 mod playlist;
