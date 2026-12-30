@@ -7,7 +7,7 @@ use std::thread;
 use eframe::egui::Context;
 use minispot_core::{
     build_shelves, hour_of_day, shelves_to_cache, unix_now, AiCache, AiClient, AiConfig, AiError,
-    Candidate, CandidateSource, CategoriesStore, Index, RecsCache, Shelf, Track,
+    Candidate, CandidateSource, CategoriesStore, RecsCache, Shelf, Track,
 };
 use minispot_importers::{search_youtube, ImporterConfig, ResolvedTrack};
 
@@ -39,11 +39,16 @@ pub struct CategorizeReport {
     pub categorized: usize,
 }
 
-/// Result of an AI search (local + optional LLM picks).
+/// Result of an internet AI search: the LLM proposes YouTube queries and
+/// yt-dlp fetches real candidates; the local library is not involved.
 #[derive(Debug, Clone)]
 pub struct SearchOutcome {
     pub query: String,
+    /// Search queries actually used (original first, then LLM suggestions).
+    pub queries: Vec<String>,
     pub candidates: Vec<Candidate>,
+    pub note: Option<String>,
+    pub ai_failure: Option<AiFailure>,
 }
 
 /// Messages from AI worker threads.
@@ -135,23 +140,115 @@ pub fn spawn_categorize(
     });
 }
 
-/// Spawn an AI search (local fuzzy + optional LLM selection).
+/// Spawn an internet AI search: the LLM (when available) expands the request
+/// into concrete YouTube queries, then yt-dlp searches YouTube directly.
+/// Nothing is read from the local library and no history is sent anywhere.
 pub fn spawn_ai_search(
     query: String,
-    index: Index,
     config: AiConfig,
     cache_path: PathBuf,
+    importer: ImporterConfig,
     tx: Sender<AiEvent>,
     ctx: Context,
 ) {
     thread::spawn(move || {
         let result = (|| -> Result<SearchOutcome, AiFailure> {
-            let mut client =
-                AiClient::new(&config, &cache_path).map_err(|err| AiFailure::from_error(&err))?;
-            let candidates = client
-                .ai_search(&query, &index)
-                .map_err(|err| AiFailure::from_error(&err))?;
-            Ok(SearchOutcome { query, candidates })
+            let mut queries: Vec<String> = vec![query.clone()];
+            let note: Option<String>;
+            let mut ai_failure: Option<AiFailure> = None;
+            match AiClient::new(&config, &cache_path) {
+                Ok(mut client) => {
+                    if client.has_key() {
+                        match client.suggest_queries(&query) {
+                            Ok(suggested) => {
+                                for item in suggested {
+                                    if !queries.iter().any(|q| q == &item) {
+                                        queries.push(item);
+                                    }
+                                }
+                                note = Some(format!(
+                                    "ИИ предложил запросы: {}",
+                                    queries
+                                        .iter()
+                                        .skip(1)
+                                        .cloned()
+                                        .collect::<Vec<_>>()
+                                        .join("; ")
+                                ));
+                            }
+                            Err(err) => {
+                                let failure = AiFailure::from_error(&err);
+                                note = Some(format!(
+                                    "ИИ недоступен ({}), показан обычный поиск YouTube",
+                                    failure.message
+                                ));
+                                ai_failure = Some(failure);
+                            }
+                        }
+                    } else {
+                        note = Some(
+                            "ИИ-ключ не задан — выполнен обычный поиск YouTube через yt-dlp"
+                                .to_string(),
+                        );
+                    }
+                }
+                Err(err) => {
+                    let failure = AiFailure::from_error(&err);
+                    note = Some(format!(
+                        "ИИ недоступен ({}), показан обычный поиск YouTube",
+                        failure.message
+                    ));
+                    ai_failure = Some(failure);
+                }
+            }
+
+            let mut candidates: Vec<Candidate> = Vec::new();
+            let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut last_error: Option<String> = None;
+            for search_query in &queries {
+                match search_youtube(search_query, 6, &importer) {
+                    Ok(tracks) => {
+                        for track in tracks {
+                            let key = track.source_url.trim().to_lowercase();
+                            if !key.is_empty() && !seen.insert(key) {
+                                continue;
+                            }
+                            candidates.push(Candidate {
+                                track_id: None,
+                                title: track.title.clone(),
+                                artist: track.display_artist().to_string(),
+                                album: None,
+                                duration: track.duration,
+                                source: CandidateSource::Youtube,
+                                url: Some(track.source_url.clone()),
+                                query: Some(search_query.clone()),
+                                score: 50.0,
+                            });
+                        }
+                    }
+                    Err(err) => last_error = Some(format!("{err:#}")),
+                }
+                if candidates.len() >= 15 {
+                    break;
+                }
+            }
+            if candidates.is_empty() {
+                let message = last_error.unwrap_or_else(|| {
+                    "Ничего не найдено на YouTube — уточните запрос".to_string()
+                });
+                return Err(AiFailure {
+                    message,
+                    is_balance: false,
+                    key_status: None,
+                });
+            }
+            Ok(SearchOutcome {
+                query,
+                queries,
+                candidates,
+                note,
+                ai_failure,
+            })
         })();
         let _ = tx.send(AiEvent::Searched(result));
         ctx.request_repaint();
@@ -407,11 +504,12 @@ impl App {
         self.ai.refine_query = query.clone();
         self.ai.show_refine = false;
         let cache_path = self.library.root().join("ai_cache.json");
+        let importer = ImporterConfig::from_import_config(&self.config.import);
         spawn_ai_search(
             query,
-            self.library.index().clone(),
             self.config.ai.clone(),
             cache_path,
+            importer,
             self.ai_tx.clone(),
             self.ctx.clone(),
         );
@@ -570,31 +668,31 @@ impl App {
             }
             AiEvent::Searched(result) => {
                 self.ai.searching = false;
+                self.ai.search_done = true;
+                self.ai.web_loading = false;
                 match result {
                     Ok(outcome) => {
-                        self.ai.search_results = outcome.candidates;
-                        self.ai.search_done = true;
-                        self.ai.search_error = None;
-                        if self.ai.search_results.is_empty() {
-                            self.ai.search_note = Some(
-                                "В библиотеке ничего не найдено — ищу на YouTube…".to_string(),
-                            );
-                            self.start_web_search(outcome.query);
+                        if let Some(failure) = &outcome.ai_failure {
+                            self.record_ai_failure(failure);
                         }
+                        self.ai.web_query = outcome.query;
+                        self.ai.web_pool = outcome.candidates.clone();
+                        self.ai.web_shown = 3;
+                        self.ai.search_results.clear();
+                        self.ai.search_error = None;
+                        self.ai.web_error = None;
+                        self.ai.search_note = outcome.note.or_else(|| {
+                            (outcome.queries.len() > 1)
+                                .then(|| format!("Запросы поиска: {}", outcome.queries.join("; ")))
+                        });
                     }
                     Err(failure) => {
-                        let query = self.ai.search_query.trim().to_string();
-                        let message = failure.message.clone();
                         self.record_ai_failure(&failure);
-                        self.ai.search_error = Some(message.clone());
-                        self.ai.search_note = Some(format!(
-                            "ИИ недоступен: {message} Показаны результаты поиска на YouTube."
-                        ));
-                        if query.is_empty() {
-                            self.ai.search_done = true;
-                        } else {
-                            self.start_web_search(query);
-                        }
+                        self.ai.search_error = Some(failure.message.clone());
+                        self.ai.web_pool.clear();
+                        self.ai.web_shown = 0;
+                        self.ai.search_results.clear();
+                        self.ai.search_note = None;
                     }
                 }
             }

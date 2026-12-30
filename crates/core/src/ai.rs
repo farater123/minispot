@@ -142,6 +142,8 @@ pub struct AiCache {
     pub categories: BTreeMap<String, Vec<String>>,
     /// search key -> LLM-selected local candidates.
     pub search: BTreeMap<String, Vec<Candidate>>,
+    /// search query -> YouTube search queries suggested by the LLM.
+    pub queries: BTreeMap<String, Vec<String>>,
 }
 
 impl AiCache {
@@ -183,6 +185,49 @@ pub fn extract_json(text: &str, open: char, close: char) -> Option<&str> {
         return None;
     }
     Some(&text[start..=end])
+}
+
+/// Build the chat messages asking the LLM for concrete YouTube search
+/// queries matching a free-form request.
+pub fn suggest_messages(query: &str, temperature: f32) -> serde_json::Value {
+    let system = "Ты музыкальный эксперт и помощник поиска. По запросу пользователя \
+        предложи до 6 коротких поисковых запросов для YouTube (исполнитель + название \
+        трека, либо жанр/настроение/эпоха), которые помогут найти подходящую музыку. \
+        Отвечай ТОЛЬКО JSON-объектом без пояснений: {\"queries\":[\"...\"]}.";
+    let user = serde_json::json!({ "query": query });
+    serde_json::json!({
+        "temperature": temperature.clamp(0.0, 2.0),
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user.to_string()}
+        ]
+    })
+}
+
+/// Parse the `{"queries":[...]}` reply of the LLM.
+pub fn parse_queries(text: &str) -> Result<Vec<String>, AiError> {
+    let block = extract_json(text, '{', '}')
+        .ok_or_else(|| AiError::InvalidResponse("в ответе нет JSON-объекта".into()))?;
+    let value: serde_json::Value = serde_json::from_str(block)
+        .map_err(|err| AiError::InvalidResponse(format!("не удалось разобрать запросы: {err}")))?;
+    let mut out: Vec<String> = Vec::new();
+    if let Some(items) = value.get("queries").and_then(serde_json::Value::as_array) {
+        for item in items {
+            if let Some(query) = item.as_str() {
+                let trimmed = query.trim();
+                if !trimmed.is_empty() && !out.iter().any(|q| q == trimmed) {
+                    out.push(trimmed.to_string());
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err(AiError::InvalidResponse(
+            "модель не предложила запросов".into(),
+        ));
+    }
+    out.truncate(6);
+    Ok(out)
 }
 
 /// Build the chat messages for categorising a batch of tracks.
@@ -317,6 +362,7 @@ pub fn classify_http_error(status: u16, body: &str) -> AiError {
 pub struct AiClient {
     base_url: String,
     api_key: String,
+    needs_key: bool,
     model: String,
     temperature: f32,
     batch_size: usize,
@@ -351,6 +397,7 @@ impl AiClient {
         Ok(Self {
             base_url,
             api_key: config.resolved_api_key(),
+            needs_key: config.provider_needs_key(),
             model: config.effective_model(),
             temperature: config.clamped_temperature(),
             batch_size: config.clamped_batch_size(),
@@ -369,7 +416,7 @@ impl AiClient {
     }
 
     pub fn has_key(&self) -> bool {
-        !self.api_key.is_empty()
+        !self.api_key.is_empty() || !self.needs_key
     }
 
     /// Human-readable endpoint for logs/UI (never includes the key).
@@ -427,7 +474,7 @@ impl AiClient {
 
     /// Send one chat completion request with retry/backoff and rate limiting.
     fn complete(&mut self, payload: &serde_json::Value) -> Result<String, AiError> {
-        if self.api_key.is_empty() {
+        if self.needs_key && self.api_key.is_empty() {
             return Err(AiError::MissingKey);
         }
         let url = format!("{}/chat/completions", self.base_url);
@@ -441,13 +488,11 @@ impl AiClient {
         let mut attempt = 0u32;
         loop {
             self.throttle();
-            let response = self
-                .client
-                .post(&url)
-                .timeout(self.timeout)
-                .bearer_auth(&self.api_key)
-                .json(&body)
-                .send();
+            let mut request = self.client.post(&url).timeout(self.timeout).json(&body);
+            if !self.api_key.is_empty() {
+                request = request.bearer_auth(&self.api_key);
+            }
+            let response = request.send();
             let retryable: Result<String, AiError> = match response {
                 Ok(response) => {
                     let status = response.status();
@@ -624,6 +669,26 @@ impl AiClient {
             .collect()
     }
 
+    /// Ask the LLM to turn a free-form request ("грустный русский рок 90-х")
+    /// into concrete YouTube search queries. Nothing from the local library is
+    /// sent: only the user's request text goes to the provider.
+    pub fn suggest_queries(&mut self, query: &str) -> Result<Vec<String>, AiError> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let cache_key = normalize_query(query);
+        if let Some(cached) = self.cache.queries.get(&cache_key) {
+            return Ok(cached.clone());
+        }
+        let payload = suggest_messages(query, self.temperature);
+        let content = self.complete(&payload)?;
+        let queries = parse_queries(&content)?;
+        self.cache.queries.insert(cache_key, queries.clone());
+        self.save_cache();
+        Ok(queries)
+    }
+
     /// AI search: local fuzzy search first; when there are few local matches,
     /// ask the LLM to pick relevant tracks from the catalogue (id + title +
     /// artist only). Returns local + AI candidates (may be empty — the caller
@@ -732,6 +797,24 @@ mod tests {
             source_url: None,
             content_hash: None,
         }
+    }
+
+    #[test]
+    fn parses_suggested_queries_and_dedupes() {
+        let reply = "```json\n{\"queries\":[\"Aphex Twin - Windowlicker\",\"Aphex Twin ambient\",\"Aphex Twin - Windowlicker\",\"  \"]}\n```";
+        let queries = parse_queries(reply).expect("parse");
+        assert_eq!(
+            queries,
+            vec!["Aphex Twin - Windowlicker", "Aphex Twin ambient"]
+        );
+        assert!(parse_queries("{\"queries\":[]}").is_err());
+        assert!(parse_queries("no json").is_err());
+        let payload = suggest_messages("грустный рок", 0.2);
+        assert!((payload["temperature"].as_f64().unwrap_or(0.0) - 0.2).abs() < 1e-6);
+        assert!(payload["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("YouTube"));
     }
 
     #[test]

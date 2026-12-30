@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -90,10 +90,12 @@ pub async fn ensure_authorized(client: &Client, api_hash: &str) -> Result<()> {
         Ok(_) => {}
         Err(SignInError::PasswordRequired(password_token)) => {
             let hint = password_token.hint().unwrap_or("без подсказки");
-            let password = rpassword::prompt_password(format!(
-                "Пароль двухфакторной аутентификации (подсказка: {hint}): "
-            ))
-            .context("не удалось прочитать пароль 2FA")?;
+            let prompt = format!("Пароль двухфакторной аутентификации (подсказка: {hint}): ");
+            let password = if std::io::stdin().is_terminal() {
+                rpassword::prompt_password(prompt).context("не удалось прочитать пароль 2FA")?
+            } else {
+                prompt_line(&prompt)?
+            };
             client
                 .check_password(password_token, password.trim())
                 .await

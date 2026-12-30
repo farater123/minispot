@@ -1,4 +1,5 @@
-//! "ИИ-поиск" screen: fuzzy/LLM search in the library plus YouTube cards.
+//! "ИИ-поиск" screen: the LLM expands the request into YouTube queries and
+//! yt-dlp searches the internet directly (the local library is not used).
 
 use eframe::egui::{
     vec2, Button, CentralPanel, Context, FontId, Frame, Margin, RichText, ScrollArea, Stroke,
@@ -192,7 +193,7 @@ pub fn show(app: &mut App, ctx: &Context, actions: &mut Vec<Action>) {
         );
         ui.label(
             RichText::new(
-                "Сначала ищет в вашей библиотеке, затем спрашивает ИИ; если трека нет — предлагает скачать с YouTube",
+                "Ищет сразу в интернете: ИИ подбирает поисковые запросы, yt-dlp ищет на YouTube. Библиотека не используется; без ИИ-ключа работает обычный поиск YouTube",
             )
             .size(13.0)
             .color(palette.muted),
@@ -261,19 +262,6 @@ pub fn show(app: &mut App, ctx: &Context, actions: &mut Vec<Action>) {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
-                let results = app.ai.search_results.clone();
-                if !results.is_empty() {
-                    ui.label(
-                        RichText::new("В библиотеке")
-                            .font(theme::bold(15.0))
-                            .color(palette.text),
-                    );
-                    for candidate in &results {
-                        candidate_card(ui, app, actions, candidate, &palette);
-                    }
-                    ui.add_space(4.0);
-                }
-
                 if app.ai.web_loading {
                     ui.label(
                         RichText::new("Ищу на YouTube через yt-dlp…")
@@ -313,7 +301,12 @@ pub fn show(app: &mut App, ctx: &Context, actions: &mut Vec<Action>) {
                     }
                 }
 
-                if app.ai.search_done && app.ai.search_error.is_none() && pool.is_empty() && !app.ai.web_loading {
+                if app.ai.search_done
+                    && app.ai.search_error.is_none()
+                    && pool.is_empty()
+                    && !app.ai.web_loading
+                    && !app.ai.searching
+                {
                     ui.add_space(6.0);
                     if ui
                         .add(

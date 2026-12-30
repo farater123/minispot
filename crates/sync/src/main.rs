@@ -51,6 +51,10 @@ struct Cli {
     #[arg(long, conflicts_with = "import_telethon_session")]
     login: bool,
 
+    /// Проверить соединение, авторизацию и доступность каналов без скачивания
+    #[arg(long, conflicts_with_all = ["daemon", "login", "import_telethon_session"])]
+    check: bool,
+
     /// Импортировать существующую Telethon-сессию (SQLite) в сессию grammers
     #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
     import_telethon_session: Option<PathBuf>,
@@ -182,11 +186,29 @@ async fn run_with_client(
     client: &grammers_client::Client,
 ) -> Result<()> {
     telegram::ensure_authorized(client, &config.telegram.api_hash).await?;
-    let peer = telegram::resolve_channel(client, &config.telegram.channel).await?;
-    info!("канал найден, начинаем синхронизацию");
+    let channels = config.telegram.all_channels();
+    if channels.is_empty() {
+        bail!("не указан ни один канал");
+    }
+    let mut peers = Vec::with_capacity(channels.len());
+    for channel in &channels {
+        let peer = telegram::resolve_channel(client, channel).await?;
+        info!("канал найден: {channel}");
+        peers.push(peer);
+    }
+    if cli.check {
+        println!(
+            "Соединение установлено, сессия авторизована, каналов доступно: {}",
+            peers.len()
+        );
+        return Ok(());
+    }
+    info!("начинаем синхронизацию ({} канал(ов))", peers.len());
 
     if !cli.daemon {
-        telegram::sync_library(client, peer, paths).await?;
+        for peer in peers {
+            telegram::sync_library(client, peer, paths).await?;
+        }
         return Ok(());
     }
 
@@ -196,15 +218,25 @@ async fn run_with_client(
         config.telegram.interval_sec
     );
     loop {
-        match telegram::sync_library(client, peer, paths).await {
-            Ok(stats) => info!(
-                "проход завершён: +{} новых, {} уже было, {} дубликатов, {} ошибок",
-                stats.added, stats.existing, stats.duplicates, stats.failed
-            ),
-            Err(err) => {
-                error!("ошибка синхронизации: {err:#}");
-                if !client.is_authorized().await.unwrap_or(false) {
-                    warn!("сессия не авторизована — потребуется повторный вход");
+        for (index, channel) in channels.iter().enumerate() {
+            let peer = match telegram::resolve_channel(client, channel).await {
+                Ok(peer) => peer,
+                Err(err) => {
+                    error!("канал {channel} недоступен: {err:#}");
+                    continue;
+                }
+            };
+            let _ = index;
+            match telegram::sync_library(client, peer, paths).await {
+                Ok(stats) => info!(
+                    "проход по {channel} завершён: +{} новых, {} уже было, {} дубликатов, {} ошибок",
+                    stats.added, stats.existing, stats.duplicates, stats.failed
+                ),
+                Err(err) => {
+                    error!("ошибка синхронизации {channel}: {err:#}");
+                    if !client.is_authorized().await.unwrap_or(false) {
+                        warn!("сессия не авторизована — потребуется повторный вход");
+                    }
                 }
             }
         }
