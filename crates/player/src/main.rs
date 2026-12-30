@@ -1,4 +1,8 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    all(not(debug_assertions), target_os = "windows"),
+    windows_subsystem = "windows"
+)]
 //! minispot player: offline desktop music player (egui + rodio).
 //!
 //! The player reads the local `index.json` written by `sync`/importers and

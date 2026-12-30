@@ -306,6 +306,33 @@ pub fn job_from_resolved(
     }
 }
 
+/// Find an already imported track that duplicates `source_url`/`content_hash`.
+///
+/// A track only counts as a duplicate when its audio file is actually present
+/// in the library: stale index entries whose file was deleted must never block
+/// re-downloading, otherwise the newly downloaded file gets thrown away and the
+/// library keeps pointing at a missing file.
+///
+/// `exclude_id` skips the track that the current download is replacing (track
+/// ids are deterministic, so re-downloading a track overwrites its own file).
+fn find_existing_duplicate(
+    library_root: &Path,
+    tracks: &[Track],
+    source_url: &str,
+    content_hash: Option<&str>,
+    exclude_id: Option<&str>,
+) -> Option<(String, String)> {
+    tracks
+        .iter()
+        .filter(|t| exclude_id != Some(t.id.as_str()))
+        .filter(|t| library_root.join(&t.path).is_file())
+        .find(|t| {
+            (content_hash.is_some() && t.content_hash.as_deref() == content_hash)
+                || (!source_url.trim().is_empty() && t.source_url.as_deref() == Some(source_url))
+        })
+        .map(|t| (t.id.clone(), t.display_title().to_string()))
+}
+
 impl App {
     /// Queue selected leaves of a resolved link and start downloading.
     pub fn enqueue_resolved(
@@ -333,17 +360,15 @@ impl App {
                 }
             });
             let mut job = job_from_resolved(self, leaf, playlist_name);
-            // Pre-download dedup by source URL.
-            if let Some(existing) = self
-                .library
-                .tracks()
-                .iter()
-                .find(|t| {
-                    job.resolved.source_url.trim() != ""
-                        && t.source_url.as_deref() == Some(job.resolved.source_url.as_str())
-                })
-                .map(|t| (t.id.clone(), t.display_title().to_string()))
-            {
+            // Pre-download dedup by source URL (only if the file is still there).
+            let candidate_id = id_for_resolved(&job.resolved);
+            if let Some(existing) = find_existing_duplicate(
+                self.library.root(),
+                self.library.tracks(),
+                &job.resolved.source_url,
+                None,
+                Some(&candidate_id),
+            ) {
                 let (existing_id, existing_title) = existing;
                 if let Some(name) = job.playlist.clone() {
                     self.add_track_to_named_playlist(&name, &existing_id);
@@ -371,16 +396,14 @@ impl App {
             let resolved = resolved_from_entry(entry);
             let playlist = entry.playlist_name().map(str::to_string);
             let mut job = job_from_resolved(self, resolved, playlist);
-            if let Some(existing) = self
-                .library
-                .tracks()
-                .iter()
-                .find(|t| {
-                    job.resolved.source_url.trim() != ""
-                        && t.source_url.as_deref() == Some(job.resolved.source_url.as_str())
-                })
-                .map(|t| (t.id.clone(), t.display_title().to_string()))
-            {
+            let candidate_id = id_for_resolved(&job.resolved);
+            if let Some(existing) = find_existing_duplicate(
+                self.library.root(),
+                self.library.tracks(),
+                &job.resolved.source_url,
+                None,
+                Some(&candidate_id),
+            ) {
                 let (existing_id, existing_title) = existing;
                 if let Some(name) = job.playlist.clone() {
                     self.add_track_to_named_playlist(&name, &existing_id);
@@ -523,27 +546,34 @@ impl App {
                 match result {
                     Ok(imported) => {
                         // Dedup by content hash or source URL against the library.
-                        let duplicate = imported
-                            .track
-                            .content_hash
-                            .as_deref()
-                            .and_then(|hash| {
-                                self.library
-                                    .tracks()
-                                    .iter()
-                                    .find(|t| t.content_hash.as_deref() == Some(hash))
-                            })
-                            .or_else(|| {
-                                imported.track.source_url.as_deref().and_then(|url| {
-                                    self.library
-                                        .tracks()
-                                        .iter()
-                                        .find(|t| t.source_url.as_deref() == Some(url))
-                                })
-                            })
-                            .map(|t| (t.id.clone(), t.display_title().to_string()));
+                        // Only real, present files count: a stale entry with a
+                        // missing file must not cause the fresh download to be
+                        // deleted, and a re-download replacing the same track id
+                        // is not a duplicate at all (ids are deterministic, so
+                        // both paths point to the very same file).
+                        let duplicate = find_existing_duplicate(
+                            self.library.root(),
+                            self.library.tracks(),
+                            imported.track.source_url.as_deref().unwrap_or(""),
+                            imported.track.content_hash.as_deref(),
+                            Some(&imported.track.id),
+                        );
                         if let Some((existing_id, existing_title)) = duplicate {
-                            let _ = std::fs::remove_file(&imported.audio_path);
+                            let existing_path = self
+                                .library
+                                .track(&existing_id)
+                                .map(|t| self.library.root().join(&t.path));
+                            let same_file = existing_path
+                                .as_deref()
+                                .is_some_and(|path| path == imported.audio_path.as_path())
+                                || existing_path
+                                    .as_deref()
+                                    .and_then(|p| std::fs::canonicalize(p).ok())
+                                    .zip(std::fs::canonicalize(&imported.audio_path).ok())
+                                    .is_some_and(|(a, b)| a == b);
+                            if !same_file {
+                                let _ = std::fs::remove_file(&imported.audio_path);
+                            }
                             if let Some(name) = playlist.as_deref() {
                                 self.add_track_to_named_playlist(name, &existing_id);
                             }
@@ -589,5 +619,71 @@ impl App {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(id: &str, path: &str, url: &str, hash: Option<&str>) -> Track {
+        Track {
+            id: id.to_string(),
+            title: id.to_string(),
+            artist: "A".to_string(),
+            album: None,
+            duration: 1,
+            path: path.to_string(),
+            cover_path: None,
+            added_at: 0,
+            tg_msg_id: 0,
+            source: Some("youtube".to_string()),
+            source_url: Some(url.to_string()),
+            content_hash: hash.map(str::to_string),
+            cached_path: None,
+            stream_headers: None,
+        }
+    }
+
+    #[test]
+    fn stale_entry_with_missing_file_does_not_block_redownload() {
+        let dir = std::env::temp_dir().join(format!("minispot-dedup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let stale = track(
+            "imp_old",
+            "audio/imp_old.m4a",
+            "https://youtu.be/x",
+            Some("h1"),
+        );
+        assert!(find_existing_duplicate(
+            &dir,
+            std::slice::from_ref(&stale),
+            "https://youtu.be/x",
+            Some("h1"),
+            None
+        )
+        .is_none());
+
+        std::fs::create_dir_all(dir.join("audio")).expect("mkdir");
+        std::fs::write(dir.join("audio/imp_old.m4a"), b"x").expect("write");
+        assert!(find_existing_duplicate(
+            &dir,
+            std::slice::from_ref(&stale),
+            "https://youtu.be/x",
+            Some("h1"),
+            None
+        )
+        .is_some());
+        // Re-downloading the same track id replaces its own file: not a duplicate.
+        assert!(find_existing_duplicate(
+            &dir,
+            std::slice::from_ref(&stale),
+            "https://youtu.be/x",
+            Some("h1"),
+            Some("imp_old")
+        )
+        .is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

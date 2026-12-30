@@ -167,9 +167,9 @@ impl Mpris {
     }
 
     pub fn set_volume(&mut self, volume: f64) {
-        let Some(controls) = &mut self.controls else {
+        if self.controls.is_none() {
             return;
-        };
+        }
         let volume = volume.clamp(0.0, 1.0);
         if self
             .last_volume
@@ -177,9 +177,18 @@ impl Mpris {
         {
             return;
         }
-        match controls.set_volume(volume) {
-            Ok(()) => self.last_volume = Some(volume),
-            Err(err) => debug!("MPRIS set_volume: {err}"),
+        // souvlaki's Windows SMTC backend has no set_volume API; remember the
+        // value locally so repeated updates stay cheap and portable.
+        #[cfg(not(target_os = "windows"))]
+        if let Some(controls) = &mut self.controls {
+            match controls.set_volume(volume) {
+                Ok(()) => self.last_volume = Some(volume),
+                Err(err) => debug!("MPRIS set_volume: {err}"),
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            self.last_volume = Some(volume);
         }
     }
 }
