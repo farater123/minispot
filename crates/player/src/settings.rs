@@ -14,6 +14,10 @@ pub struct SettingsDraft {
     pub channels: Vec<String>,
     pub new_channel: String,
     pub interval_sec: String,
+    // Telegram login (not persisted in config.toml)
+    pub tg_phone: String,
+    pub tg_code: String,
+    pub tg_password: String,
     // Import
     pub yt_dlp: String,
     pub ffmpeg: String,
@@ -67,6 +71,9 @@ impl SettingsDraft {
             channels: config.telegram.channels.clone(),
             new_channel: String::new(),
             interval_sec: config.telegram.interval_sec.to_string(),
+            tg_phone: String::new(),
+            tg_code: String::new(),
+            tg_password: String::new(),
             yt_dlp: config.import.yt_dlp.clone().unwrap_or_default(),
             ffmpeg: config.import.ffmpeg.clone().unwrap_or_default(),
             quality: config.import.quality,
@@ -225,6 +232,41 @@ fn non_empty(value: &str) -> Option<String> {
 impl App {
     /// Save the settings draft to `config.toml` and apply UI/player options
     /// immediately (no restart needed except for the library folder).
+    /// Save only the Telegram fields of the draft into config.toml (used
+    /// before login/check/sync so the child `sync` process sees them).
+    pub fn save_telegram_draft(&mut self) -> Result<(), String> {
+        let mut config = self.settings.to_config(&self.config)?;
+        // The draft does not edit these; keep whatever is already saved.
+        config.telegram.session_path = self.config.telegram.session_path.clone();
+        config.telegram.proxy = self.config.telegram.proxy.clone();
+        config.telegram.scan_limit = self.config.telegram.scan_limit;
+        config.telegram.max_log_bytes = self.config.telegram.max_log_bytes;
+        config.save(&self.config_path)?;
+        self.config = config;
+        Ok(())
+    }
+
+    /// Reload index.json from disk after an external sync/import.
+    pub fn reload_library_from_disk(&mut self) {
+        let root = self.library.root().to_path_buf();
+        match minispot_core::Library::load(&root) {
+            Ok(library) => {
+                let count = library.tracks().len();
+                self.library = library;
+                let removed = self
+                    .user
+                    .prune_missing(|id| self.library.track(id).is_some());
+                self.dirty = true;
+                self.persist();
+                self.notice(
+                    format!("Библиотека обновлена: {count} треков (удалено ссылок: {removed})"),
+                    false,
+                );
+            }
+            Err(err) => log::warn!("не удалось перечитать index.json: {err}"),
+        }
+    }
+
     pub fn apply_settings(&mut self) {
         match self.settings.to_config(&self.config) {
             Ok(config) => {

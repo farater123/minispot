@@ -237,6 +237,7 @@ pub struct App {
     pub ai_tx: Sender<AiEvent>,
     pub ai_rx: Receiver<AiEvent>,
     pub settings: SettingsDraft,
+    pub telegram: crate::telegram_ui::TelegramState,
     /// ReplayGain gain factor of the loaded track (1.0 = no tag).
     pub normalization: f32,
     last_save: Instant,
@@ -454,6 +455,7 @@ impl App {
                 },
                 ..AiState::default()
             },
+            telegram: crate::telegram_ui::TelegramState::default(),
             ai_tx,
             ai_rx,
             settings,
@@ -1185,6 +1187,15 @@ impl eframe::App for App {
         self.covers.poll(ctx);
         self.poll_import_events();
         self.poll_ai_events();
+        if let Some((kind, success)) = self.telegram.poll() {
+            if kind == crate::telegram_ui::JobKind::Sync && success {
+                self.reload_library_from_disk();
+            }
+            ctx.request_repaint();
+        }
+        if self.telegram.busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        }
 
         // Advance playback position and detect the end of a track.
         if self.engine.is_playing() {

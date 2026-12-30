@@ -111,9 +111,14 @@ struct Pending {
     rebuild_index: bool,
     export_data: bool,
     import_data: bool,
-    login_hint: bool,
     check_ai: bool,
     reset_recs: bool,
+    tg_request: bool,
+    tg_submit: bool,
+    tg_cancel: bool,
+    tg_logout: bool,
+    tg_check: bool,
+    tg_sync: bool,
 }
 
 pub fn show(app: &mut App, ctx: &Context, _actions: &mut Vec<Action>) {
@@ -217,13 +222,96 @@ pub fn show(app: &mut App, ctx: &Context, _actions: &mut Vec<Action>) {
                             app.settings.new_channel.clear();
                         }
                     });
-                    ui.add_space(4.0);
-                    if button(ui, "Переавторизоваться", false, &palette) {
-                        pending.login_hint = true;
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("Вход в Telegram (аккаунт, не бот)")
+                            .font(theme::bold(12.5))
+                            .color(palette.text),
+                    );
+                    row(ui, "Телефон", &palette, |ui| {
+                        input(
+                            ui,
+                            &mut app.settings.tg_phone,
+                            "+79991234567",
+                            &palette,
+                            260.0,
+                        );
+                    });
+                    row(ui, "Код из Telegram", &palette, |ui| {
+                        input(ui, &mut app.settings.tg_code, "12345", &palette, 140.0);
+                    });
+                    row(ui, "Пароль 2FA", &palette, |ui| {
+                        input(
+                            ui,
+                            &mut app.settings.tg_password,
+                            "если включён в аккаунте",
+                            &palette,
+                            260.0,
+                        );
+                    });
+                    let busy = app.telegram.busy();
+                    let waiting = app.telegram.waiting_code;
+                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if !busy && button(ui, "Запросить код", false, &palette) {
+                            pending.tg_request = true;
+                        }
+                        if !busy && waiting && button(ui, "Войти", true, &palette) {
+                            pending.tg_submit = true;
+                        }
+                        if busy && button(ui, "Отмена", false, &palette) {
+                            pending.tg_cancel = true;
+                        }
+                        if !busy && button(ui, "Проверить соединение", false, &palette) {
+                            pending.tg_check = true;
+                        }
+                        if !busy && button(ui, "Синхронизировать сейчас", true, &palette) {
+                            pending.tg_sync = true;
+                        }
+                        if !busy && button(ui, "Выйти", false, &palette) {
+                            pending.tg_logout = true;
+                        }
+                    });
+                    if let Some(kind) = app.telegram.current_kind() {
+                        let stage = if kind == crate::telegram_ui::JobKind::Login && waiting {
+                            " — ожидаю код из Telegram"
+                        } else {
+                            ""
+                        };
+                        ui.label(
+                            RichText::new(format!("Выполняется: {}{stage}", kind.label()))
+                                .size(12.5)
+                                .color(palette.accent),
+                        );
+                    }
+                    if let Some((message, is_error)) = &app.telegram.status {
+                        let color = if *is_error {
+                            palette.danger
+                        } else {
+                            palette.accent
+                        };
+                        ui.label(RichText::new(message).size(12.5).color(color));
+                    }
+                    if !app.telegram.log.is_empty() {
+                        let lines: Vec<&String> = app.telegram.log.iter().rev().take(6).collect();
+                        Frame::none()
+                            .fill(palette.bg)
+                            .rounding(7.0)
+                            .stroke(Stroke::new(1.0_f32, palette.border))
+                            .inner_margin(Margin::symmetric(8.0, 6.0))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                for line in lines.into_iter().rev() {
+                                    ui.label(
+                                        RichText::new(line).size(11.0).color(palette.muted),
+                                    );
+                                }
+                            });
                     }
                     ui.label(
                         RichText::new(
-                            "Вход, выход, проверка соединения и «Синхронизировать сейчас» выполняются через CLI: minispot sync (вход — sync --login).",
+                            "Сессия хранится в файле с правами 600 в папке данных пользователя; api_hash и сессия не покидают ваш компьютер. «Синхронизировать сейчас» запускает sync в фоне.",
                         )
                         .size(12.0)
                         .color(palette.muted),
@@ -713,11 +801,58 @@ pub fn show(app: &mut App, ctx: &Context, _actions: &mut Vec<Action>) {
     if pending.reset_recs {
         app.reset_recommendations();
     }
-    if pending.login_hint {
-        app.notice(
-            "Для переавторизации Telegram запустите в терминале: sync --config config.toml --login (телефон, код и 2FA вводятся в терминале)",
-            false,
-        );
+    if pending.tg_cancel {
+        app.telegram.cancel();
+    }
+    if pending.tg_request {
+        match app.save_telegram_draft() {
+            Ok(()) => {
+                let phone = app.settings.tg_phone.clone();
+                let config_path = app.config_path.clone();
+                let library = app.library.root().to_path_buf();
+                if let Err(err) = app
+                    .telegram
+                    .request_login_code(&config_path, &library, &phone)
+                {
+                    app.notice(err, true);
+                }
+            }
+            Err(err) => app.notice(err, true),
+        }
+    }
+    if pending.tg_submit {
+        let code = app.settings.tg_code.clone();
+        let password = app.settings.tg_password.clone();
+        if let Err(err) = app.telegram.submit_login_code(&code, &password) {
+            app.notice(err, true);
+        }
+    }
+    if pending.tg_logout {
+        let paths = app.config.resolve_paths(&app.config_dir);
+        match std::fs::remove_file(&paths.session_path) {
+            Ok(()) => app.notice("Сессия Telegram удалена (выход выполнен)", false),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                app.notice("Сессия Telegram не найдена — вы уже вышли", false)
+            }
+            Err(err) => app.notice(format!("Не удалось удалить сессию: {err}"), true),
+        }
+    }
+    if pending.tg_check || pending.tg_sync {
+        match app.save_telegram_draft() {
+            Ok(()) => {
+                let config_path = app.config_path.clone();
+                let library = app.library.root().to_path_buf();
+                let result = if pending.tg_check {
+                    app.telegram.start_check(&config_path, &library)
+                } else {
+                    app.telegram.start_sync(&config_path, &library)
+                };
+                if let Err(err) = result {
+                    app.notice(err, true);
+                }
+            }
+            Err(err) => app.notice(err, true),
+        }
     }
 }
 

@@ -185,6 +185,14 @@ async fn run_with_client(
     paths: &Paths,
     client: &grammers_client::Client,
 ) -> Result<()> {
+    if cli.check
+        && !client
+            .is_authorized()
+            .await
+            .context("проверка авторизации")?
+    {
+        bail!("сессия не авторизована — выполните вход в Telegram (sync --login)");
+    }
     telegram::ensure_authorized(client, &config.telegram.api_hash).await?;
     let channels = config.telegram.all_channels();
     if channels.is_empty() {
