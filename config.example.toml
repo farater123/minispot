@@ -1,79 +1,88 @@
-# minispot sync configuration.
-# Copy this file to `config.toml` and fill in your credentials.
-# Never commit `config.toml` or Telegram session files.
-
-# Get these at https://my.telegram.org -> API development tools.
-api_id = 123456
-api_hash = "0123456789abcdef0123456789abcdef"
-
-# Channel to parse: public @username / t.me/username, or a private invite link
-# such as https://t.me/+xxxxxxxxxxxx (the account will join it if needed).
-channel = "https://t.me/+replace_with_invite_hash"
+# minispot configuration example.
+# Copy to `config.toml` in the user data folder (Linux: ~/.config/minispot/config.toml,
+# Windows: %APPDATA%\minispot\config.toml) or next to the executable and edit.
+# NEVER commit config.toml, Telegram sessions or real API keys.
 
 # Library directory. Relative paths are resolved from the directory containing
 # this config file. Audio is stored in `audio/`, covers in `covers/`.
 library_dir = "library"
 
-# How often `sync --daemon` checks the channel for new messages.
+# ---------------------------------------------------------------------------
+# Telegram (optional: without it the player works locally + import by URL)
+# Get api_id/api_hash at https://my.telegram.org -> API development tools.
+# ---------------------------------------------------------------------------
+[telegram]
+api_id = 0
+api_hash = "PUT_YOUR_API_HASH"
+# Public @username / t.me/username, or a private invite link t.me/+...
+channel = "https://t.me/example_channel"
+# Additional channels/chats synced together with the primary one.
+channels = []
+# How often `sync --daemon` checks channels for new messages (seconds).
 interval_sec = 900
-
-# Optional: path to the grammers JSON session file.
-# Default: <data dir>/minispot/session
+# Optional: grammers JSON session file. Default: <data dir>/minispot/session
 # (~/.local/share/minispot/session on Linux).
-# session_path = "/home/user/.local/share/minispot/session"
-
-# Optional: SOCKS5 proxy used for Telegram connections, e.g. "socks5://127.0.0.1:9050".
+# session_path = "session"
+# Optional: SOCKS5 proxy, e.g. "socks5://127.0.0.1:9050".
 # proxy = "socks5://127.0.0.1:9050"
-
-# Optional: how many of the latest channel messages to inspect per sync pass.
+# Optional: how many latest messages to inspect per sync pass.
 # scan_limit = 1000
-
-# Optional: rotate sync.log after this many bytes (default 5 MiB, 5 old files kept).
+# Optional: rotate sync.log after this many bytes (default 5 MiB).
 # max_log_bytes = 5242880
 
 # ---------------------------------------------------------------------------
-# Extended sections (player + sync import + AI). All fields are optional.
+# Import / yt-dlp
 # ---------------------------------------------------------------------------
-
 [import]
-# Path to the yt-dlp executable; omit/empty to use "yt-dlp" from PATH.
+# Path to yt-dlp; omit/empty to use "yt-dlp" from PATH. The app can download
+# yt-dlp into the user data folder on request (Настройки -> Импорт).
 # yt_dlp = "/home/user/.local/bin/yt-dlp"
 # Path to ffmpeg; needed only to convert to mp3 (quality 128/192/320).
-# Without ffmpeg the best audio stream (m4a/webm/opus) is saved as is.
 # ffmpeg = "ffmpeg"
 # Audio quality: "best" | "128" | "192" | "320".
 quality = "best"
-# Optional Spotify Web API credentials (client credentials flow) for
-# open.spotify.com links. Audio is never downloaded from Spotify: tracks are
-# matched on YouTube via yt-dlp. Exportify CSV does not need these keys.
+# Stream cache limit in MiB (LRU, cache/ folder). Default 2048.
+cache_limit_mb = 2048
+# Optional Spotify Web API credentials (client credentials flow).
+# Audio is never downloaded from Spotify: tracks are matched on YouTube.
 # spotify_client_id = ""
 # spotify_client_secret = ""
 
+# ---------------------------------------------------------------------------
+# AI (OpenAI-compatible chat/completions). Optional: without a key/provider
+# categorisation and AI search are disabled gracefully.
+# ---------------------------------------------------------------------------
 [ai]
-# OpenAI-compatible endpoint. Default provider: https://tooken.club
-base_url = "https://tooken.club/v1"
-# Put YOUR OWN key here (or add profiles in [[ai.keys]]). Never commit
-# config.toml with a real key and never hardcode keys in source files.
-api_key = "tc_live_REPLACE_WITH_YOUR_KEY"
-model = "deepseek-v4.1-flash-1214"
+# Provider: tooken | openai | openrouter | ollama | custom
+provider = "tooken"
+# Empty base_url/model -> provider defaults (see README table).
+base_url = ""
+model = ""
+# Inline key (stored only in your local config.toml, never in git).
+# Prefer api_key_env: the environment variable has priority over api_key.
+# api_key = "PUT_YOUR_AI_KEY"
+api_key_env = "MINISPOT_AI_KEY"
 temperature = 0.2
 # Tracks per categorisation request (clamped to 20..=50).
 batch_size = 30
 timeout_secs = 60
 max_retries = 3
 rate_limit_ms = 1000
+categorize_enabled = true
+search_enabled = true
 
-# Additional key profiles selectable in Настройки → ИИ. `status` is filled
-# automatically, e.g. "баланс закончился" when the provider reports an empty
-# balance (HTTP 402 / quota errors).
+# Additional key profiles selectable in Настройки -> ИИ. `status` is filled
+# automatically, e.g. "баланс закончился" on HTTP 402/quota errors.
 # [[ai.keys]]
 # name = "Основной"
-# api_key = "tc_live_REPLACE_WITH_YOUR_KEY"
+# api_key = "PUT_YOUR_AI_KEY"
 # base_url = "https://tooken.club/v1"
 # model = "deepseek-v4.1-flash-1214"
 
+# ---------------------------------------------------------------------------
+# UI overrides (optional; user_data.json is used when fields are omitted)
+# ---------------------------------------------------------------------------
 [ui]
-# Optional overrides of user_data.json (applied on player start).
 # theme = "dark"            # "dark" | "light" | "system"
 # accent = "#1DB954"
 # font_size = 1.0           # 0.8..=1.4
@@ -81,3 +90,13 @@ rate_limit_ms = 1000
 # track_end = "next"        # "next" | "stop"
 # crossfade = false
 # normalize_volume = false
+
+# ---------------------------------------------------------------------------
+# Recommendations (personal, computed locally; no telemetry)
+# ---------------------------------------------------------------------------
+[recommendations]
+enabled = true
+# External YouTube candidates via yt-dlp (requires network).
+external_enabled = true
+# How long cached shelves stay fresh (hours, 6..=12 recommended).
+refresh_hours = 6

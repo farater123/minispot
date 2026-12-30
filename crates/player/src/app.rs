@@ -36,6 +36,7 @@ pub enum View {
     ImportLibrary,
     Categories,
     AiSearch,
+    Recommendations,
     Settings,
 }
 
@@ -50,6 +51,7 @@ impl View {
             View::ImportLibrary => "import_library".to_string(),
             View::Categories => "categories".to_string(),
             View::AiSearch => "ai_search".to_string(),
+            View::Recommendations => "recommendations".to_string(),
             View::Settings => "settings".to_string(),
         }
     }
@@ -62,6 +64,7 @@ impl View {
             "import_library" => View::ImportLibrary,
             "categories" => View::Categories,
             "ai_search" => View::AiSearch,
+            "recommendations" => View::Recommendations,
             "settings" => View::Settings,
             other => {
                 if let Some(id) = other.strip_prefix("playlist:") {
@@ -398,6 +401,13 @@ impl App {
         let categories_path = library_dir.join("categories.json");
         let categories = CategoriesStore::load(&categories_path).unwrap_or_default();
         let settings = SettingsDraft::from_config(&config, &user);
+        let recs_cache =
+            minispot_core::RecsCache::load(&library_dir.join("cache").join("recs.json"));
+        let recs_fresh = config.recommendations.enabled
+            && recs_cache.is_fresh(
+                minispot_core::unix_now(),
+                config.recommendations.refresh_hours,
+            );
 
         Self {
             library,
@@ -436,7 +446,14 @@ impl App {
             ctx: ctx.clone(),
             categories,
             categories_path,
-            ai: AiState::default(),
+            ai: AiState {
+                recs_shelves: if recs_fresh {
+                    recs_cache.shelves
+                } else {
+                    Vec::new()
+                },
+                ..AiState::default()
+            },
             ai_tx,
             ai_rx,
             settings,
@@ -510,6 +527,7 @@ impl App {
             | View::ImportLibrary
             | View::Categories
             | View::AiSearch
+            | View::Recommendations
             | View::Settings => Vec::new(),
         };
         tracks.into_iter().map(|t| t.id.clone()).collect()
@@ -1226,6 +1244,7 @@ impl eframe::App for App {
                 View::ImportLibrary => crate::ui::import::show_library(self, ctx, &mut actions),
                 View::Categories => crate::ui::categories::show(self, ctx, &mut actions),
                 View::AiSearch => crate::ui::ai_search::show(self, ctx, &mut actions),
+                View::Recommendations => crate::ui::recommendations::show(self, ctx, &mut actions),
                 View::Settings => crate::ui::settings::show(self, ctx, &mut actions),
                 _ => crate::ui::library::show(self, ctx, &mut actions),
             }
@@ -1265,6 +1284,8 @@ impl eframe::App for App {
             || self.ai.busy
             || self.ai.searching
             || self.ai.web_loading
+            || self.ai.checking
+            || self.ai.recs_external_loading
         {
             ctx.request_repaint_after(Duration::from_millis(80));
         } else if self.dirty {

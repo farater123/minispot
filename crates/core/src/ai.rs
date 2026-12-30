@@ -32,6 +32,8 @@ pub enum AiError {
     InvalidResponse(String),
     /// Local cache or configuration problem.
     Io(String),
+    /// Invalid configuration (e.g. insecure base_url).
+    InvalidConfig(String),
 }
 
 impl AiError {
@@ -79,6 +81,7 @@ impl fmt::Display for AiError {
                 write!(f, "Некорректный ответ ИИ: {message}")
             }
             AiError::Io(message) => write!(f, "Ошибка кэша ИИ: {message}"),
+            AiError::InvalidConfig(message) => write!(f, "Ошибка настроек ИИ: {message}"),
         }
     }
 }
@@ -340,13 +343,15 @@ impl AiClient {
     /// Create a client from `[ai]` config; the cache lives next to
     /// `categories.json` in the library directory.
     pub fn new(config: &AiConfig, cache_path: &Path) -> Result<Self, AiError> {
+        let base_url = config.effective_base_url();
+        crate::config::validate_ai_base_url(&base_url).map_err(AiError::InvalidConfig)?;
         let client = crate::http::blocking_client(Duration::from_secs(config.timeout_secs.max(5)))
             .map_err(AiError::Network)?;
         let cache = AiCache::load(cache_path);
         Ok(Self {
-            base_url: config.effective_base_url().to_string(),
-            api_key: config.api_key.trim().to_string(),
-            model: config.effective_model().to_string(),
+            base_url,
+            api_key: config.resolved_api_key(),
+            model: config.effective_model(),
             temperature: config.clamped_temperature(),
             batch_size: config.clamped_batch_size(),
             timeout: Duration::from_secs(config.timeout_secs.max(5)),
@@ -365,6 +370,43 @@ impl AiClient {
 
     pub fn has_key(&self) -> bool {
         !self.api_key.is_empty()
+    }
+
+    /// Human-readable endpoint for logs/UI (never includes the key).
+    pub fn endpoint(&self) -> String {
+        format!("{}/chat/completions", self.base_url)
+    }
+
+    /// Check that the endpoint is reachable and the key is accepted.
+    /// Uses `GET {base_url}/models`; Ollama works without a key.
+    pub fn check_connection(&mut self, needs_key: bool) -> Result<String, AiError> {
+        if needs_key && self.api_key.is_empty() {
+            return Err(AiError::MissingKey);
+        }
+        let url = format!("{}/models", self.base_url);
+        self.throttle();
+        let mut request = self.client.get(&url).timeout(self.timeout);
+        if !self.api_key.is_empty() {
+            request = request.bearer_auth(&self.api_key);
+        }
+        let response = request
+            .send()
+            .map_err(|err| AiError::Network(err.to_string()))?;
+        let status = response.status();
+        let text = response.text().unwrap_or_default();
+        if status.is_success() {
+            let count = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| v.get("data").and_then(|d| d.as_array()).map(Vec::len))
+                .unwrap_or(0);
+            if count > 0 {
+                Ok(format!("Соединение установлено, моделей доступно: {count}"))
+            } else {
+                Ok("Соединение установлено".to_string())
+            }
+        } else {
+            Err(classify_http_error(status.as_u16(), &text))
+        }
     }
 
     fn save_cache(&self) {

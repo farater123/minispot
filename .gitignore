@@ -1,17 +1,26 @@
 /target
 **/*.rs.bk
 
-# Local secrets and downloaded content
+# Local secrets, sessions and downloaded content — never commit / ship
 config.toml
+session
+session*
 *.session
 *.session-journal
 library/
+cache/
 user_data.json
+categories.json
+ai_cache.json
+recs.json
+index.json
 .sync_state.json
-sync.log
-sync.log.*
-
-# Local environment
+*.log
+*.log.*
 .env
+.env.*
+dist/
+
+# Editors
 .idea/
 .vscode/

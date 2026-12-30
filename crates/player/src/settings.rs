@@ -11,6 +11,8 @@ pub struct SettingsDraft {
     pub api_id: String,
     pub api_hash: String,
     pub channel: String,
+    pub channels: Vec<String>,
+    pub new_channel: String,
     pub interval_sec: String,
     // Import
     pub yt_dlp: String,
@@ -19,8 +21,13 @@ pub struct SettingsDraft {
     pub spotify_client_id: String,
     pub spotify_client_secret: String,
     pub library_dir: String,
+    pub cache_limit_mb: String,
     // AI
+    pub ai_provider: String,
     pub ai_base_url: String,
+    pub ai_api_key_env: String,
+    pub ai_categorize_enabled: bool,
+    pub ai_search_enabled: bool,
     pub ai_api_key: String,
     pub ai_model: String,
     pub ai_temperature: f32,
@@ -37,6 +44,10 @@ pub struct SettingsDraft {
     pub track_end: TrackEndBehavior,
     pub crossfade: bool,
     pub normalize_volume: bool,
+    // Recommendations
+    pub recs_enabled: bool,
+    pub recs_external_enabled: bool,
+    pub recs_refresh_hours: String,
     // Data
     pub export_path: String,
     pub import_path: String,
@@ -46,14 +57,16 @@ impl SettingsDraft {
     pub fn from_config(config: &Config, user: &UserData) -> Self {
         let ui = &config.ui;
         Self {
-            api_id: if config.api_id > 0 {
-                config.api_id.to_string()
+            api_id: if config.telegram.api_id > 0 {
+                config.telegram.api_id.to_string()
             } else {
                 String::new()
             },
-            api_hash: config.api_hash.clone(),
-            channel: config.channel.clone(),
-            interval_sec: config.interval_sec.to_string(),
+            api_hash: config.telegram.api_hash.clone(),
+            channel: config.telegram.channel.clone(),
+            channels: config.telegram.channels.clone(),
+            new_channel: String::new(),
+            interval_sec: config.telegram.interval_sec.to_string(),
             yt_dlp: config.import.yt_dlp.clone().unwrap_or_default(),
             ffmpeg: config.import.ffmpeg.clone().unwrap_or_default(),
             quality: config.import.quality,
@@ -64,7 +77,12 @@ impl SettingsDraft {
                 .clone()
                 .unwrap_or_default(),
             library_dir: config.library_dir.display().to_string(),
+            cache_limit_mb: config.import.cache_limit_mb.to_string(),
+            ai_provider: config.ai.provider.clone(),
             ai_base_url: config.ai.base_url.clone(),
+            ai_api_key_env: config.ai.api_key_env.clone(),
+            ai_categorize_enabled: config.ai.categorize_enabled,
+            ai_search_enabled: config.ai.search_enabled,
             ai_api_key: config.ai.api_key.clone(),
             ai_model: config.ai.model.clone(),
             ai_temperature: config.ai.temperature,
@@ -79,6 +97,9 @@ impl SettingsDraft {
             track_end: ui.track_end.unwrap_or(user.track_end),
             crossfade: ui.crossfade.unwrap_or(user.crossfade),
             normalize_volume: ui.normalize_volume.unwrap_or(user.normalize_volume),
+            recs_enabled: config.recommendations.enabled,
+            recs_external_enabled: config.recommendations.external_enabled,
+            recs_refresh_hours: config.recommendations.refresh_hours.to_string(),
             export_path: String::new(),
             import_path: String::new(),
         }
@@ -89,24 +110,30 @@ impl SettingsDraft {
     pub fn to_config(&self, base: &Config) -> Result<Config, String> {
         let mut config = base.clone();
         let api_id_text = self.api_id.trim();
-        config.api_id = if api_id_text.is_empty() {
+        config.telegram.api_id = if api_id_text.is_empty() {
             0
         } else {
             api_id_text
                 .parse::<i32>()
                 .map_err(|_| "api_id должен быть числом".to_string())?
         };
-        config.api_hash = self.api_hash.trim().to_string();
-        config.channel = self.channel.trim().to_string();
+        config.telegram.api_hash = self.api_hash.trim().to_string();
+        config.telegram.channel = self.channel.trim().to_string();
+        config.telegram.channels = self
+            .channels
+            .iter()
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty())
+            .collect();
         let interval_text = self.interval_sec.trim();
-        config.interval_sec = if interval_text.is_empty() {
+        config.telegram.interval_sec = if interval_text.is_empty() {
             900
         } else {
             interval_text
                 .parse::<u64>()
                 .map_err(|_| "interval_sec должен быть числом".to_string())?
         };
-        if config.interval_sec == 0 {
+        if config.telegram.interval_sec == 0 {
             return Err("interval_sec должен быть больше нуля".to_string());
         }
 
@@ -115,6 +142,12 @@ impl SettingsDraft {
         config.import.quality = self.quality;
         config.import.spotify_client_id = non_empty(&self.spotify_client_id);
         config.import.spotify_client_secret = non_empty(&self.spotify_client_secret);
+        config.import.cache_limit_mb = self
+            .cache_limit_mb
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(config.import.cache_limit_mb)
+            .clamp(64, 102_400);
         let library_text = self.library_dir.trim();
         if library_text.is_empty() {
             return Err("Папка библиотеки не может быть пустой".to_string());
@@ -122,9 +155,17 @@ impl SettingsDraft {
         config.library_dir = std::path::PathBuf::from(library_text);
 
         let mut ai: AiConfig = base.ai.clone();
+        ai.provider = if self.ai_provider.trim().is_empty() {
+            "tooken".to_string()
+        } else {
+            self.ai_provider.trim().to_lowercase()
+        };
         ai.base_url = self.ai_base_url.trim().to_string();
+        ai.api_key_env = self.ai_api_key_env.trim().to_string();
         ai.api_key = self.ai_api_key.trim().to_string();
         ai.model = self.ai_model.trim().to_string();
+        ai.categorize_enabled = self.ai_categorize_enabled;
+        ai.search_enabled = self.ai_search_enabled;
         ai.temperature = if self.ai_temperature.is_finite() {
             self.ai_temperature.clamp(0.0, 2.0)
         } else {
@@ -146,6 +187,14 @@ impl SettingsDraft {
         config.ui.track_end = Some(self.track_end);
         config.ui.crossfade = Some(self.crossfade);
         config.ui.normalize_volume = Some(self.normalize_volume);
+        config.recommendations.enabled = self.recs_enabled;
+        config.recommendations.external_enabled = self.recs_external_enabled;
+        config.recommendations.refresh_hours = self
+            .recs_refresh_hours
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(config.recommendations.refresh_hours)
+            .clamp(1, 24);
         Ok(config)
     }
 
@@ -198,6 +247,12 @@ impl App {
                 self.dirty = true;
                 self.persist();
                 self.settings = SettingsDraft::from_config(&self.config, &self.user);
+                if !self.config.recommendations.enabled {
+                    self.ai.recs_shelves.clear();
+                    self.ai.recs_external.clear();
+                } else {
+                    self.ai.recs_initialized = false;
+                }
                 if library_changed {
                     self.notice(
                         "Настройки сохранены. Новая папка библиотеки применится после перезапуска",
@@ -345,9 +400,9 @@ mod tests {
         draft.track_end = TrackEndBehavior::Stop;
 
         let config = draft.to_config(&base).expect("config");
-        assert_eq!(config.api_id, 123);
-        assert_eq!(config.channel, "@music");
-        assert_eq!(config.interval_sec, 600);
+        assert_eq!(config.telegram.api_id, 123);
+        assert_eq!(config.telegram.channel, "@music");
+        assert_eq!(config.telegram.interval_sec, 600);
         assert_eq!(config.import.yt_dlp.as_deref(), Some("/opt/yt-dlp"));
         assert_eq!(config.import.quality, AudioQuality::Kbps192);
         assert_eq!(config.ai.api_key, "key");

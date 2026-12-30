@@ -4,7 +4,10 @@ use eframe::egui::{
     vec2, Button, CentralPanel, ComboBox, Context, FontId, Frame, Margin, RichText, ScrollArea,
     Slider, Stroke, TextEdit, Ui,
 };
-use minispot_core::{AudioQuality, ThemeMode, TrackEndBehavior};
+use minispot_core::{
+    mask_secret, provider_defaults, provider_label, AudioQuality, ThemeMode, TrackEndBehavior,
+    AI_PROVIDERS,
+};
 
 use crate::app::{Action, App};
 use crate::theme::{self, Palette};
@@ -109,6 +112,8 @@ struct Pending {
     export_data: bool,
     import_data: bool,
     login_hint: bool,
+    check_ai: bool,
+    reset_recs: bool,
 }
 
 pub fn show(app: &mut App, ctx: &Context, _actions: &mut Vec<Action>) {
@@ -155,22 +160,74 @@ pub fn show(app: &mut App, ctx: &Context, _actions: &mut Vec<Action>) {
             .show(ui, |ui| {
                 // ----- Telegram -------------------------------------------
                 section(ui, "Telegram", &palette, |ui| {
+                    ui.label(
+                        RichText::new(
+                            "Свой api_id и api_hash получите на https://my.telegram.org → API development tools. Без них плеер работает локально (библиотека + импорт).",
+                        )
+                        .size(12.0)
+                        .color(palette.muted),
+                    );
+                    ui.add_space(4.0);
                     row(ui, "api_id", &palette, |ui| {
                         input(ui, &mut app.settings.api_id, "например 1234567", &palette, 260.0);
                     });
                     row(ui, "api_hash", &palette, |ui| {
                         input(ui, &mut app.settings.api_hash, "32 hex-символа", &palette, 420.0);
                     });
-                    row(ui, "Канал", &palette, |ui| {
-                        input(ui, &mut app.settings.channel, "@music или ссылка", &palette, 420.0);
+                    row(ui, "Основной канал", &palette, |ui| {
+                        input(ui, &mut app.settings.channel, "@music или t.me/...", &palette, 420.0);
                     });
                     row(ui, "Интервал, сек", &palette, |ui| {
                         input(ui, &mut app.settings.interval_sec, "900", &palette, 140.0);
                     });
                     ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("Дополнительные каналы/чаты")
+                            .font(theme::bold(12.5))
+                            .color(palette.text),
+                    );
+                    let mut remove_channel: Option<usize> = None;
+                    for (index, channel) in app.settings.channels.clone().iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(channel).size(12.5).color(palette.muted));
+                            if button(ui, "Удалить", false, &palette) {
+                                remove_channel = Some(index);
+                            }
+                        });
+                    }
+                    if let Some(index) = remove_channel {
+                        app.settings.channels.remove(index);
+                    }
+                    ui.horizontal(|ui| {
+                        input(
+                            ui,
+                            &mut app.settings.new_channel,
+                            "@channel или https://t.me/...",
+                            &palette,
+                            360.0,
+                        );
+                        if button(ui, "Добавить канал", false, &palette) {
+                            let value = app.settings.new_channel.trim().to_string();
+                            if !value.is_empty()
+                                && !app.settings.channels.iter().any(|c| c == &value)
+                                && app.settings.channel.trim() != value
+                            {
+                                app.settings.channels.push(value);
+                            }
+                            app.settings.new_channel.clear();
+                        }
+                    });
+                    ui.add_space(4.0);
                     if button(ui, "Переавторизоваться", false, &palette) {
                         pending.login_hint = true;
                     }
+                    ui.label(
+                        RichText::new(
+                            "Вход, выход, проверка соединения и «Синхронизировать сейчас» выполняются через CLI: minispot sync (вход — sync --login).",
+                        )
+                        .size(12.0)
+                        .color(palette.muted),
+                    );
                 });
 
                 // ----- Import ---------------------------------------------
@@ -212,6 +269,14 @@ pub fn show(app: &mut App, ctx: &Context, _actions: &mut Vec<Action>) {
                                 .color(palette.muted),
                         );
                     });
+                    row(ui, "Лимит кэша стримов, МБ", &palette, |ui| {
+                        input(ui, &mut app.settings.cache_limit_mb, "2048", &palette, 120.0);
+                        ui.label(
+                            RichText::new("LRU-кэш онлайн-прослушивания (cache/)")
+                                .size(12.0)
+                                .color(palette.muted),
+                        );
+                    });
                     row(ui, "Папка библиотеки", &palette, |ui| {
                         input(
                             ui,
@@ -243,32 +308,115 @@ pub fn show(app: &mut App, ctx: &Context, _actions: &mut Vec<Action>) {
 
                 // ----- AI --------------------------------------------------
                 section(ui, "ИИ", &palette, |ui| {
+                    row(ui, "Провайдер", &palette, |ui| {
+                        let mut provider = app.settings.ai_provider.clone();
+                        ComboBox::from_id_salt("settings-ai-provider")
+                            .selected_text(provider_label(&provider))
+                            .width(240.0)
+                            .show_ui(ui, |ui| {
+                                for (id, label, _, _) in AI_PROVIDERS {
+                                    ui.selectable_value(&mut provider, (*id).to_string(), *label);
+                                }
+                            });
+                        if provider != app.settings.ai_provider {
+                            app.settings.ai_provider = provider.clone();
+                            let (base_url, model) = provider_defaults(&provider);
+                            app.settings.ai_base_url = base_url.to_string();
+                            app.settings.ai_model = model.to_string();
+                        }
+                    });
                     row(ui, "Base URL", &palette, |ui| {
+                        let (default_url, _) = provider_defaults(&app.settings.ai_provider);
                         input(
                             ui,
                             &mut app.settings.ai_base_url,
-                            minispot_core::DEFAULT_AI_BASE_URL,
+                            if default_url.is_empty() {
+                                "https://example.com/v1"
+                            } else {
+                                default_url
+                            },
                             &palette,
                             420.0,
                         );
                     });
+                    let env_name = if app.settings.ai_api_key_env.trim().is_empty() {
+                        minispot_core::DEFAULT_AI_KEY_ENV.to_string()
+                    } else {
+                        app.settings.ai_api_key_env.trim().to_string()
+                    };
+                    let env_key_set = std::env::var(&env_name)
+                        .map(|v| !v.trim().is_empty())
+                        .unwrap_or(false);
+                    let draft_key = app.settings.ai_api_key.trim().to_string();
+                    let key_state = if !draft_key.is_empty() {
+                        format!("ключ задан: {}", mask_secret(&draft_key))
+                    } else if env_key_set {
+                        format!("ключ задан через env {env_name}")
+                    } else if app.settings.ai_provider == "ollama" {
+                        "ключ не требуется (Ollama)".to_string()
+                    } else {
+                        "ключ не задан".to_string()
+                    };
                     row(ui, "API-ключ", &palette, |ui| {
                         input(
                             ui,
                             &mut app.settings.ai_api_key,
-                            "вставьте свой ключ (хранится только в config.toml)",
+                            "ключ (хранится только в локальном config.toml)",
                             &palette,
                             420.0,
                         );
                     });
+                    row(ui, "Ключ (статус)", &palette, |ui| {
+                        ui.label(RichText::new(key_state).size(12.5).color(palette.muted));
+                    });
+                    row(ui, "Переменная окружения", &palette, |ui| {
+                        input(
+                            ui,
+                            &mut app.settings.ai_api_key_env,
+                            minispot_core::DEFAULT_AI_KEY_ENV,
+                            &palette,
+                            260.0,
+                        );
+                        ui.label(
+                            RichText::new("env имеет приоритет над ключом из config.toml")
+                                .size(12.0)
+                                .color(palette.muted),
+                        );
+                    });
                     row(ui, "Модель", &palette, |ui| {
+                        let (_, default_model) = provider_defaults(&app.settings.ai_provider);
                         input(
                             ui,
                             &mut app.settings.ai_model,
-                            minispot_core::DEFAULT_AI_MODEL,
+                            if default_model.is_empty() {
+                                "имя модели"
+                            } else {
+                                default_model
+                            },
                             &palette,
                             420.0,
                         );
+                    });
+                    row(ui, "Функции", &palette, |ui| {
+                        ui.checkbox(&mut app.settings.ai_categorize_enabled, "Категоризация включена");
+                        ui.checkbox(&mut app.settings.ai_search_enabled, "ИИ-поиск включён");
+                    });
+                    row(ui, "Проверка", &palette, |ui| {
+                        let checking = app.ai.checking;
+                        let label = if checking { "Проверяю…" } else { "Проверить соединение" };
+                        if ui
+                            .add_enabled(!checking, Button::new(RichText::new(label).color(palette.text).size(13.0)).fill(palette.bg).stroke(Stroke::new(1.0_f32, palette.border)).rounding(8.0).min_size(vec2(0.0, 32.0)))
+                            .clicked()
+                        {
+                            pending.check_ai = true;
+                        }
+                        if let Some(result) = &app.ai.check_result {
+                            let (text, color) = match result {
+                                Ok(message) => (message.clone(), palette.accent),
+                                Err(message) => (message.clone(), palette.danger),
+                            };
+                            ui.label(RichText::new(text).size(12.5).color(color));
+                        }
                     });
                     row(ui, "Температура", &palette, |ui| {
                         ui.add(
@@ -463,6 +611,45 @@ pub fn show(app: &mut App, ctx: &Context, _actions: &mut Vec<Action>) {
                     });
                 });
 
+                // ----- Recommendations ------------------------------------
+                section(ui, "Рекомендации", &palette, |ui| {
+                    row(ui, "Рекомендации", &palette, |ui| {
+                        ui.checkbox(&mut app.settings.recs_enabled, "Включить раздел «Рекомендации»");
+                    });
+                    row(ui, "Внешние кандидаты", &palette, |ui| {
+                        ui.checkbox(
+                            &mut app.settings.recs_external_enabled,
+                            "Искать новое на YouTube через yt-dlp (нужна сеть)",
+                        );
+                    });
+                    row(ui, "Обновлять, часов", &palette, |ui| {
+                        input(
+                            ui,
+                            &mut app.settings.recs_refresh_hours,
+                            "6",
+                            &palette,
+                            100.0,
+                        );
+                        ui.label(
+                            RichText::new("кэш cache/recs.json (1–24 ч)")
+                                .size(12.0)
+                                .color(palette.muted),
+                        );
+                    });
+                    row(ui, "Сброс", &palette, |ui| {
+                        if button(ui, "Сбросить рекомендации", false, &palette) {
+                            pending.reset_recs = true;
+                        }
+                    });
+                    ui.label(
+                        RichText::new(
+                            "Наружу не отправляются история и лайки: внешние запросы — только анонимный поиск yt-dlp по артисту/жанру.",
+                        )
+                        .size(12.0)
+                        .color(palette.muted),
+                    );
+                });
+
                 // ----- Data -----------------------------------------------
                 section(ui, "Данные", &palette, |ui| {
                     ui.horizontal(|ui| {
@@ -519,6 +706,12 @@ pub fn show(app: &mut App, ctx: &Context, _actions: &mut Vec<Action>) {
     }
     if pending.import_data {
         app.import_user_data();
+    }
+    if pending.check_ai {
+        app.check_ai_connection();
+    }
+    if pending.reset_recs {
+        app.reset_recommendations();
     }
     if pending.login_hint {
         app.notice(

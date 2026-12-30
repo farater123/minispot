@@ -6,8 +6,8 @@ use std::thread;
 
 use eframe::egui::Context;
 use minispot_core::{
-    unix_now, AiCache, AiClient, AiConfig, AiError, Candidate, CandidateSource, CategoriesStore,
-    Index, Track,
+    build_shelves, hour_of_day, shelves_to_cache, unix_now, AiCache, AiClient, AiConfig, AiError,
+    Candidate, CandidateSource, CategoriesStore, Index, RecsCache, Shelf, Track,
 };
 use minispot_importers::{search_youtube, ImporterConfig, ResolvedTrack};
 
@@ -52,6 +52,8 @@ pub enum AiEvent {
     Categorized(Result<CategorizeReport, AiFailure>),
     Searched(Result<SearchOutcome, AiFailure>),
     WebSearched(Result<(String, Vec<Candidate>), String>),
+    ConnectionChecked(Result<String, AiFailure>),
+    RecsWebDone(Result<(String, Vec<Candidate>), String>),
 }
 
 /// UI state of the "Категории" and "ИИ-поиск" screens.
@@ -64,6 +66,8 @@ pub struct AiState {
     pub balance_error: Option<String>,
     pub selected_group: Option<String>,
     pub auto_playlists: bool,
+    pub checking: bool,
+    pub check_result: Option<Result<String, String>>,
 
     // AI search screen.
     pub search_query: String,
@@ -79,6 +83,14 @@ pub struct AiState {
     pub web_shown: usize,
     pub web_loading: bool,
     pub web_error: Option<String>,
+
+    // Recommendations screen.
+    pub recs_shelves: Vec<Shelf>,
+    pub recs_external: Vec<Candidate>,
+    pub recs_external_loading: bool,
+    pub recs_external_query: String,
+    pub recs_error: Option<String>,
+    pub recs_initialized: bool,
 }
 
 /// Spawn categorisation of the whole library in a background thread.
@@ -146,6 +158,59 @@ pub fn spawn_ai_search(
     });
 }
 
+/// Spawn an anonymous yt-dlp search for external recommendation candidates.
+pub fn spawn_recs_web_search(
+    query: String,
+    importer: ImporterConfig,
+    tx: Sender<AiEvent>,
+    ctx: Context,
+) {
+    thread::spawn(move || {
+        let result = search_youtube(&query, 8, &importer)
+            .map(|tracks| {
+                let candidates = tracks
+                    .into_iter()
+                    .map(|track| Candidate {
+                        track_id: None,
+                        title: track.title.clone(),
+                        artist: track.display_artist().to_string(),
+                        album: None,
+                        duration: track.duration,
+                        source: CandidateSource::Youtube,
+                        url: Some(track.source_url.clone()),
+                        query: Some(query.clone()),
+                        score: 50.0,
+                    })
+                    .collect::<Vec<_>>();
+                (query, candidates)
+            })
+            .map_err(|err| format!("{err:#}"));
+        let _ = tx.send(AiEvent::RecsWebDone(result));
+        ctx.request_repaint();
+    });
+}
+
+/// Spawn a connection check against the configured AI provider.
+pub fn spawn_check_connection(
+    config: AiConfig,
+    cache_path: PathBuf,
+    tx: Sender<AiEvent>,
+    ctx: Context,
+) {
+    thread::spawn(move || {
+        let needs_key = config.provider_needs_key();
+        let result = (|| -> Result<String, AiFailure> {
+            let mut client =
+                AiClient::new(&config, &cache_path).map_err(|err| AiFailure::from_error(&err))?;
+            client
+                .check_connection(needs_key)
+                .map_err(|err| AiFailure::from_error(&err))
+        })();
+        let _ = tx.send(AiEvent::ConnectionChecked(result));
+        ctx.request_repaint();
+    });
+}
+
 /// Spawn a yt-dlp YouTube search; candidates are shown 3 at a time.
 pub fn spawn_web_search(
     query: String,
@@ -200,9 +265,98 @@ pub fn resolved_from_candidate(candidate: &Candidate) -> ResolvedTrack {
 }
 
 impl App {
+    /// Build/refresh recommendation shelves (from the 6–12 h cache unless
+    /// `force`) and kick off an external yt-dlp search for the first query.
+    pub fn refresh_recommendations(&mut self, force: bool) {
+        self.ai.recs_initialized = true;
+        self.ai.recs_error = None;
+        if !self.config.recommendations.enabled {
+            self.ai.recs_shelves.clear();
+            self.ai.recs_external.clear();
+            return;
+        }
+        let now = unix_now();
+        let cache_path = self.library.root().join("cache").join("recs.json");
+        let cache = RecsCache::load(&cache_path);
+        let shelves = if !force && cache.is_fresh(now, self.config.recommendations.refresh_hours) {
+            cache.shelves
+        } else {
+            let shelves = build_shelves(
+                &self.config.recommendations,
+                self.library.index(),
+                &self.user,
+                &self.categories,
+                now,
+                hour_of_day(now),
+            );
+            let new_cache = shelves_to_cache(shelves.clone(), now);
+            if let Err(err) = new_cache.save(&cache_path) {
+                log::warn!("не удалось сохранить cache/recs.json: {err}");
+            }
+            shelves
+        };
+        self.ai.recs_shelves = shelves;
+        self.ai.recs_external.clear();
+        let query = self
+            .ai
+            .recs_shelves
+            .iter()
+            .find(|shelf| shelf.external)
+            .and_then(|shelf| shelf.queries.first().cloned());
+        if let Some(query) = query {
+            if self.config.recommendations.external_enabled {
+                self.start_recs_external(query);
+            }
+        }
+    }
+
+    /// Run the yt-dlp search for an external recommendation shelf.
+    pub fn start_recs_external(&mut self, query: String) {
+        let query = query.trim().to_string();
+        if query.is_empty() || self.ai.recs_external_loading {
+            return;
+        }
+        self.ai.recs_external_loading = true;
+        self.ai.recs_external_query = query.clone();
+        let importer = ImporterConfig::from_import_config(&self.config.import);
+        spawn_recs_web_search(query, importer, self.ai_tx.clone(), self.ctx.clone());
+    }
+
+    /// Drop the recommendations cache and rebuild shelves.
+    pub fn reset_recommendations(&mut self) {
+        let cache_path = self.library.root().join("cache").join("recs.json");
+        let _ = std::fs::remove_file(&cache_path);
+        self.ai.recs_shelves.clear();
+        self.ai.recs_external.clear();
+        self.ai.recs_initialized = false;
+        self.refresh_recommendations(true);
+        self.notice("Рекомендации пересобраны", false);
+    }
+
+    /// Check the AI provider/key currently typed in the settings draft.
+    pub fn check_ai_connection(&mut self) {
+        if self.ai.checking {
+            return;
+        }
+        let mut config = self.config.ai.clone();
+        config.provider = self.settings.ai_provider.trim().to_lowercase();
+        config.base_url = self.settings.ai_base_url.trim().to_string();
+        config.api_key = self.settings.ai_api_key.trim().to_string();
+        config.api_key_env = self.settings.ai_api_key_env.trim().to_string();
+        config.model = self.settings.ai_model.trim().to_string();
+        self.ai.checking = true;
+        self.ai.check_result = None;
+        let cache_path = self.library.root().join("ai_cache.json");
+        spawn_check_connection(config, cache_path, self.ai_tx.clone(), self.ctx.clone());
+    }
+
     /// Start categorising the whole library in the background.
     pub fn start_categorize(&mut self) {
         if self.ai.busy {
+            return;
+        }
+        if !self.config.ai.categorize_enabled {
+            self.notice("ИИ-категоризация выключена в Настройках → ИИ", true);
             return;
         }
         let tracks: Vec<Track> = self.library.tracks().to_vec();
@@ -234,6 +388,10 @@ impl App {
             return;
         }
         if self.ai.searching {
+            return;
+        }
+        if !self.config.ai.search_enabled {
+            self.notice("ИИ-поиск выключен в Настройках → ИИ", true);
             return;
         }
         self.ai.searching = true;
@@ -300,7 +458,7 @@ impl App {
     /// and set the banner shown on the AI screens and in settings.
     pub fn record_ai_failure(&mut self, failure: &AiFailure) {
         if let Some(status) = failure.key_status.as_deref() {
-            let key = self.config.ai.api_key.trim().to_string();
+            let key = self.config.ai.resolved_api_key();
             let mut changed = false;
             for profile in &mut self.config.ai.keys {
                 if !key.is_empty() && profile.api_key.trim() == key {
@@ -437,6 +595,32 @@ impl App {
                         } else {
                             self.start_web_search(query);
                         }
+                    }
+                }
+            }
+            AiEvent::RecsWebDone(result) => {
+                self.ai.recs_external_loading = false;
+                match result {
+                    Ok((_query, candidates)) => {
+                        self.ai.recs_external = candidates;
+                        self.ai.recs_error = None;
+                    }
+                    Err(err) => {
+                        self.ai.recs_error = Some(err);
+                    }
+                }
+            }
+            AiEvent::ConnectionChecked(result) => {
+                self.ai.checking = false;
+                match result {
+                    Ok(message) => {
+                        self.ai.check_result = Some(Ok(message.clone()));
+                        self.notice(message, false);
+                    }
+                    Err(failure) => {
+                        self.record_ai_failure(&failure);
+                        self.ai.check_result = Some(Err(failure.message.clone()));
+                        self.notice(failure.message, true);
                     }
                 }
             }

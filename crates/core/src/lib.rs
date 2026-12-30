@@ -15,6 +15,7 @@ pub mod import;
 mod library;
 mod playlist;
 mod queue;
+pub mod recommendations;
 mod search;
 mod storage;
 mod track;
@@ -23,14 +24,20 @@ mod user_data;
 pub use ai::{AiCache, AiClient, AiError, Candidate, CandidateSource};
 pub use categories::{category_kind, CategoriesStore, Category, CategoryGroup};
 pub use config::{
-    AiConfig, AiKey, AudioQuality, Config, ImportConfig, Paths, TrackEndBehavior, UiConfig,
-    DEFAULT_AI_BASE_URL, DEFAULT_AI_MODEL,
+    mask_secret, provider_defaults, provider_label, validate_ai_base_url, AiConfig, AiKey,
+    AudioQuality, Config, ImportConfig, Paths, RecsConfig, TelegramConfig, TrackEndBehavior,
+    UiConfig, AI_PROVIDERS, DEFAULT_AI_BASE_URL, DEFAULT_AI_KEY_ENV, DEFAULT_AI_MODEL,
+    DEFAULT_AI_PROVIDER,
 };
 pub use error::CoreError;
 pub use import::{Manifest, ManifestEntry};
 pub use library::{Index, Library};
 pub use playlist::Playlist;
 pub use queue::{PlayQueue, QueueChange, RepeatMode};
+pub use recommendations::{
+    build_local_shelves, build_shelves, hour_of_day, shelves_to_cache, RecsCache, Shelf,
+    RECENT_WINDOW_SECS,
+};
 pub use search::{filter_tracks, fuzzy_score, search_tracks, sort_tracks, track_match_score};
 pub use storage::{read_json, write_json_atomic};
 pub use track::{format_duration, Track};

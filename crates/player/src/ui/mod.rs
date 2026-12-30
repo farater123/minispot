@@ -9,6 +9,7 @@ pub mod notice_bar;
 pub mod now_playing;
 pub mod player_bar;
 pub mod queue;
+pub mod recommendations;
 pub mod settings;
 pub mod sidebar;
 

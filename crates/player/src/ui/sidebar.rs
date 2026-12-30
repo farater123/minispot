@@ -65,6 +65,7 @@ pub fn show(app: &mut App, ctx: &eframe::egui::Context, actions: &mut Vec<Action
                 (Icon::Download, "Импорт", View::Import),
                 (Icon::Playlist, "Импорт библиотеки", View::ImportLibrary),
                 (Icon::Sparkle, "ИИ-поиск", View::AiSearch),
+                (Icon::Heart, "Рекомендации", View::Recommendations),
                 (Icon::Tag, "Категории", View::Categories),
                 (Icon::Settings, "Настройки", View::Settings),
             ] {

@@ -83,13 +83,13 @@ fn main() -> Result<()> {
     }
     let mut config = Config::load(config_path).map_err(anyhow::Error::msg)?;
     if let Some(channel) = &cli.channel {
-        config.channel = channel.clone();
+        config.telegram.channel = channel.clone();
     }
     if let Some(limit) = cli.limit {
         if limit == 0 {
             bail!("--limit должен быть больше нуля");
         }
-        config.scan_limit = Some(limit);
+        config.telegram.scan_limit = Some(limit);
     }
     config.validate().map_err(anyhow::Error::msg)?;
 
@@ -112,7 +112,7 @@ fn main() -> Result<()> {
     info!(
         "minispot sync {} | канал: {} | библиотека: {} | сессия: {}",
         env!("CARGO_PKG_VERSION"),
-        config.channel,
+        config.telegram.channel,
         paths.library_dir.display(),
         paths.session_path.display()
     );
@@ -164,7 +164,8 @@ async fn run(cli: Cli, config: Config, paths: Paths) -> Result<()> {
     if let Some(proxy) = &proxy {
         info!("используем SOCKS5-прокси {proxy}");
     }
-    let (client, runner_task) = telegram::spawn_client(config.api_id, proxy, Arc::clone(&session));
+    let (client, runner_task) =
+        telegram::spawn_client(config.telegram.api_id, proxy, Arc::clone(&session));
 
     let result = run_with_client(&cli, &config, &paths, &client).await;
 
@@ -180,8 +181,8 @@ async fn run_with_client(
     paths: &Paths,
     client: &grammers_client::Client,
 ) -> Result<()> {
-    telegram::ensure_authorized(client, &config.api_hash).await?;
-    let peer = telegram::resolve_channel(client, &config.channel).await?;
+    telegram::ensure_authorized(client, &config.telegram.api_hash).await?;
+    let peer = telegram::resolve_channel(client, &config.telegram.channel).await?;
     info!("канал найден, начинаем синхронизацию");
 
     if !cli.daemon {
@@ -189,10 +190,10 @@ async fn run_with_client(
         return Ok(());
     }
 
-    let interval = Duration::from_secs(config.interval_sec);
+    let interval = Duration::from_secs(config.telegram.interval_sec);
     info!(
         "daemon-режим: интервал {} c (Ctrl-C для выхода)",
-        config.interval_sec
+        config.telegram.interval_sec
     );
     loop {
         match telegram::sync_library(client, peer, paths).await {
