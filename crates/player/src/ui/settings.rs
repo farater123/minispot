@@ -119,6 +119,8 @@ struct Pending {
     tg_logout: bool,
     tg_check: bool,
     tg_sync: bool,
+    yt_check: bool,
+    yt_update: bool,
 }
 
 pub fn show(app: &mut App, ctx: &Context, _actions: &mut Vec<Action>) {
@@ -329,6 +331,35 @@ pub fn show(app: &mut App, ctx: &Context, _actions: &mut Vec<Action>) {
                             420.0,
                         );
                     });
+                    row(ui, "yt-dlp", &palette, |ui| {
+                        let status = if app.ai.yt_checking {
+                            "проверяю…".to_string()
+                        } else if app.ai.yt_updating {
+                            "обновляю…".to_string()
+                        } else {
+                            match &app.ai.yt_version {
+                                Some(Ok(version)) => format!("версия {version}"),
+                                Some(Err(err)) => format!("не найден: {err}"),
+                                None => "версия не проверена".to_string(),
+                            }
+                        };
+                        ui.label(RichText::new(status).size(12.5).color(palette.muted));
+                        if button(ui, "Проверить", false, &palette) {
+                            pending.yt_check = true;
+                        }
+                        if button(ui, "Обновить yt-dlp", false, &palette) {
+                            pending.yt_update = true;
+                        }
+                    });
+                    if let Some(result) = &app.ai.yt_update_result {
+                        row(ui, "Обновление", &palette, |ui| {
+                            let (text, color) = match result {
+                                Ok(message) => (message.clone(), palette.accent),
+                                Err(err) => (err.clone(), palette.danger),
+                            };
+                            ui.label(RichText::new(text).size(12.5).color(color));
+                        });
+                    }
                     row(ui, "Путь к ffmpeg", &palette, |ui| {
                         input(
                             ui,
@@ -797,6 +828,18 @@ pub fn show(app: &mut App, ctx: &Context, _actions: &mut Vec<Action>) {
     }
     if pending.check_ai {
         app.check_ai_connection();
+    }
+    if pending.yt_check {
+        if let Err(err) = app.save_telegram_draft() {
+            app.notice(err, true);
+        }
+        app.check_ytdlp_version();
+    }
+    if pending.yt_update {
+        if let Err(err) = app.save_telegram_draft() {
+            app.notice(err, true);
+        }
+        app.update_ytdlp();
     }
     if pending.reset_recs {
         app.reset_recommendations();

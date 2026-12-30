@@ -436,6 +436,8 @@ pub async fn sync_library(client: &Client, peer: PeerRef, paths: &Paths) -> Resu
             source: None,
             source_url: None,
             content_hash: None,
+            cached_path: None,
+            stream_headers: None,
         };
         index.upsert(track);
         state.record_hash(&hash, &id);

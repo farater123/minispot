@@ -7,6 +7,8 @@
 //! playback logic remain usable and testable.
 
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use log::{info, warn};
@@ -112,6 +114,44 @@ impl AudioEngine {
             }
         }
 
+        self.duration = duration;
+        self.fallback_pos = 0.0;
+        self.last_tick = Instant::now();
+        self.state = PlaybackState::Stopped;
+        Ok(())
+    }
+
+    /// Load a growing cache file (online stream) for playback. Reads block at
+    /// EOF until the downloader finishes, so playback starts after the first
+    /// ~256 KiB without waiting for the whole track.
+    pub fn load_growing(
+        &mut self,
+        path: &Path,
+        duration: f64,
+        done: Arc<AtomicBool>,
+        failed: Arc<AtomicBool>,
+    ) -> Result<(), String> {
+        self.stop();
+        let duration = if duration.is_finite() && duration > 0.0 {
+            duration
+        } else {
+            0.0
+        };
+        if let Some(handle) = self.handle.clone() {
+            let source = FileSource::open_growing(path, done, failed)?;
+            let sink =
+                Sink::try_new(&handle).map_err(|err| format!("не удалось создать поток: {err}"))?;
+            sink.set_volume(self.volume);
+            sink.append(source);
+            sink.pause();
+            self.sink = Some(sink);
+        } else {
+            let metadata =
+                std::fs::metadata(path).map_err(|err| format!("не удалось открыть файл: {err}"))?;
+            if metadata.len() == 0 {
+                return Err("файл пуст".to_string());
+            }
+        }
         self.duration = duration;
         self.fallback_pos = 0.0;
         self.last_tick = Instant::now();

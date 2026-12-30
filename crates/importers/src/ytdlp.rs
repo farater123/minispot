@@ -1,14 +1,74 @@
 //! `yt-dlp` subprocess wrapper: metadata resolution, search and download.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use minispot_core::AudioQuality;
 use serde_json::Value;
 
 use crate::{ImporterConfig, ResolvedTrack, TrackImporter};
+
+/// Maximum number of yt-dlp processes running at the same time.
+const MAX_CONCURRENT: usize = 2;
+/// Default timeout for metadata/search/stream-url calls.
+const QUERY_TIMEOUT: Duration = Duration::from_secs(120);
+/// Timeout for `yt-dlp -U`.
+const UPDATE_TIMEOUT: Duration = Duration::from_secs(300);
+
+struct ProcessGate {
+    running: Mutex<usize>,
+    freed: Condvar,
+}
+
+fn process_gate() -> &'static ProcessGate {
+    static GATE: OnceLock<ProcessGate> = OnceLock::new();
+    GATE.get_or_init(|| ProcessGate {
+        running: Mutex::new(0),
+        freed: Condvar::new(),
+    })
+}
+
+/// RAII slot limiting concurrent yt-dlp processes to `MAX_CONCURRENT`.
+struct GatePermit;
+
+impl GatePermit {
+    fn acquire() -> Self {
+        let gate = process_gate();
+        let mut running = gate.running.lock().unwrap_or_else(|e| e.into_inner());
+        while *running >= MAX_CONCURRENT {
+            running = gate.freed.wait(running).unwrap_or_else(|e| e.into_inner());
+        }
+        *running += 1;
+        GatePermit
+    }
+}
+
+impl Drop for GatePermit {
+    fn drop(&mut self) {
+        let gate = process_gate();
+        let mut running = gate.running.lock().unwrap_or_else(|e| e.into_inner());
+        *running = running.saturating_sub(1);
+        gate.freed.notify_one();
+    }
+}
+
+/// Direct audio stream info returned by `yt-dlp --dump-single-json`.
+#[derive(Debug, Clone)]
+pub struct StreamInfo {
+    /// Direct media URL (may expire; re-resolve on HTTP 403).
+    pub url: String,
+    /// Container extension: `m4a`, `webm`, `opus`, ...
+    pub ext: String,
+    /// HTTP headers required by the CDN (User-Agent, Referer, ...).
+    pub headers: BTreeMap<String, String>,
+    pub title: String,
+    pub duration: u32,
+}
 
 const KNOWN_AUDIO_EXTS: &[&str] = &[
     "mp3", "m4a", "webm", "opus", "ogg", "oga", "flac", "wav", "aac", "mp4",
@@ -52,11 +112,9 @@ impl YtDlp {
     /// Run `yt-dlp --version` and return the version, or a friendly error with
     /// installation instructions when the binary is unavailable.
     pub fn check_available(&self) -> Result<String, String> {
-        let output = Command::new(&self.program)
-            .arg("--version")
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|err| friendly_spawn_error(&self.program, &err).to_string())?;
+        let output = self
+            .run_with_timeout(&["--version".to_string()], Duration::from_secs(20))
+            .map_err(|err| err.to_string())?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(format!(
@@ -73,12 +131,156 @@ impl YtDlp {
         }
     }
 
-    fn run_json(&self, args: &[String]) -> Result<Value> {
-        let output = Command::new(&self.program)
+    /// Run yt-dlp with a hard timeout and captured stdout/stderr. Limits the
+    /// number of concurrent yt-dlp processes to two.
+    fn run_with_timeout(&self, args: &[String], timeout: Duration) -> Result<std::process::Output> {
+        let _permit = GatePermit::acquire();
+        let mut child = Command::new(&self.program)
             .args(args)
             .stdin(Stdio::null())
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|err| friendly_spawn_error(&self.program, &err))?;
+        let stdout_handle = child.stdout.take().map(|mut out| {
+            std::thread::spawn(move || {
+                let mut buffer = Vec::new();
+                let _ = out.read_to_end(&mut buffer);
+                buffer
+            })
+        });
+        let stderr_handle = child.stderr.take().map(|mut err| {
+            std::thread::spawn(move || {
+                let mut buffer = Vec::new();
+                let _ = err.read_to_end(&mut buffer);
+                buffer
+            })
+        });
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        bail!(
+                            "yt-dlp не ответил за {} с (таймаут) — проверьте соединение или отмените операцию",
+                            timeout.as_secs()
+                        );
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(err) => bail!("не удалось дождаться yt-dlp: {err}"),
+            }
+        };
+        let stdout = stdout_handle
+            .and_then(|handle| handle.join().ok())
+            .unwrap_or_default();
+        let stderr = stderr_handle
+            .and_then(|handle| handle.join().ok())
+            .unwrap_or_default();
+        Ok(std::process::Output {
+            status,
+            stdout,
+            stderr,
+        })
+    }
+
+    /// Update yt-dlp via `yt-dlp -U` and return its output summary.
+    pub fn update(&self) -> Result<String> {
+        let args = vec!["-U".to_string()];
+        let output = self.run_with_timeout(&args, UPDATE_TIMEOUT)?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let tail: Vec<&str> = stdout
+            .lines()
+            .chain(stderr.lines())
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .rev()
+            .take(3)
+            .collect();
+        let summary = tail.into_iter().rev().collect::<Vec<_>>().join(" | ");
+        if !output.status.success() {
+            bail!(
+                "не удалось обновить yt-dlp: {}",
+                if summary.is_empty() {
+                    "неизвестная ошибка".to_string()
+                } else {
+                    summary
+                }
+            );
+        }
+        Ok(if summary.is_empty() {
+            "yt-dlp обновлён".to_string()
+        } else {
+            summary
+        })
+    }
+
+    /// Resolve a direct audio stream URL (used for online playback).
+    /// Works for a watch URL, a search query (`ytsearch1:...`) or any
+    /// yt-dlp-supported page.
+    pub fn stream_url(&self, input: &str) -> Result<StreamInfo> {
+        let input = input.trim();
+        if input.is_empty() {
+            bail!("Пустая ссылка для онлайн-прослушивания");
+        }
+        let args = vec![
+            "--no-warnings".to_string(),
+            "--no-playlist".to_string(),
+            "--dump-single-json".to_string(),
+            "-f".to_string(),
+            "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best".to_string(),
+            "--".to_string(),
+            input.to_string(),
+        ];
+        let value = self.run_json(&args)?;
+        let url = value
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .ok_or_else(|| anyhow!("yt-dlp не вернул прямую ссылку на аудиопоток"))?
+            .to_string();
+        let ext = value
+            .get("ext")
+            .and_then(Value::as_str)
+            .map(|ext| ext.trim().to_ascii_lowercase())
+            .filter(|ext| KNOWN_AUDIO_EXTS.contains(&ext.as_str()))
+            .unwrap_or_else(|| "m4a".to_string());
+        let mut headers = BTreeMap::new();
+        if let Some(map) = value.get("http_headers").and_then(Value::as_object) {
+            for (key, val) in map {
+                if let Some(val) = val.as_str() {
+                    if !val.trim().is_empty() {
+                        headers.insert(key.clone(), val.to_string());
+                    }
+                }
+            }
+        }
+        let title = value
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let duration = value
+            .get("duration")
+            .and_then(Value::as_f64)
+            .map(|d| d.max(0.0).round() as u32)
+            .unwrap_or(0);
+        Ok(StreamInfo {
+            url,
+            ext,
+            headers,
+            title,
+            duration,
+        })
+    }
+
+    fn run_json(&self, args: &[String]) -> Result<Value> {
+        let output = self.run_with_timeout(args, QUERY_TIMEOUT)?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let tail: Vec<&str> = stderr.trim().lines().rev().take(3).collect();

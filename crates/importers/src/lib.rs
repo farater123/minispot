@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 pub use library::{download_entry_to_library, download_to_library, rebuild_index, ImportedTrack};
 pub use metadata::{extract_tags, sha256_file, track_id_for, CoverArt, TagInfo};
 pub use spotify::SpotifyImporter;
-pub use ytdlp::YtDlp;
+pub use ytdlp::{StreamInfo, YtDlp};
 
 /// One resolved track or a collection (playlist/album) of tracks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -258,6 +258,18 @@ pub fn search_youtube(
 /// Check that yt-dlp is runnable and return its version string.
 pub fn yt_dlp_version(config: &ImporterConfig) -> Result<String, String> {
     YtDlp::new(config).check_available()
+}
+
+/// Update yt-dlp (`yt-dlp -U`) and return a short summary.
+pub fn update_yt_dlp(config: &ImporterConfig) -> Result<String, String> {
+    YtDlp::new(config)
+        .update()
+        .map_err(|err| format!("{err:#}"))
+}
+
+/// Resolve a direct audio stream URL for online playback.
+pub fn stream_url(input: &str, config: &ImporterConfig) -> Result<StreamInfo> {
+    YtDlp::new(config).stream_url(input)
 }
 
 #[cfg(test)]

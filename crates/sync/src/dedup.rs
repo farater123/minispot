@@ -276,6 +276,8 @@ mod tests {
                 source: None,
                 source_url: None,
                 content_hash: None,
+                cached_path: None,
+                stream_headers: None,
             },
             Track {
                 id: "b".into(),
@@ -290,6 +292,8 @@ mod tests {
                 source: None,
                 source_url: None,
                 content_hash: None,
+                cached_path: None,
+                stream_headers: None,
             },
             Track {
                 id: "missing".into(),
@@ -304,6 +308,8 @@ mod tests {
                 source: None,
                 source_url: None,
                 content_hash: None,
+                cached_path: None,
+                stream_headers: None,
             },
         ]);
         let mut state = SyncState::default();

@@ -1,7 +1,9 @@
 //! Application state, playback logic, persistence and hotkeys.
 
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Context, Key, Modifiers};
@@ -19,6 +21,7 @@ use crate::covers::CoverStore;
 use crate::imports::{ImportEvent, ImportState};
 use crate::mpris::Mpris;
 use crate::settings::SettingsDraft;
+use crate::streaming::{self, StreamEvent, StreamRequest};
 use crate::theme::{self, Palette};
 
 const SAVE_INTERVAL: Duration = Duration::from_secs(5);
@@ -34,6 +37,7 @@ pub enum View {
     Playlist(String),
     Import,
     ImportLibrary,
+    Youtube,
     Categories,
     AiSearch,
     Recommendations,
@@ -49,6 +53,7 @@ impl View {
             View::Playlist(id) => format!("playlist:{id}"),
             View::Import => "import".to_string(),
             View::ImportLibrary => "import_library".to_string(),
+            View::Youtube => "youtube".to_string(),
             View::Categories => "categories".to_string(),
             View::AiSearch => "ai_search".to_string(),
             View::Recommendations => "recommendations".to_string(),
@@ -62,6 +67,7 @@ impl View {
             "history" => View::History,
             "import" => View::Import,
             "import_library" => View::ImportLibrary,
+            "youtube" => View::Youtube,
             "categories" => View::Categories,
             "ai_search" => View::AiSearch,
             "recommendations" => View::Recommendations,
@@ -196,6 +202,25 @@ fn filter_refs<'a>(tracks: Vec<&'a Track>, query: &str) -> Vec<&'a Track> {
     }
 }
 
+/// State of online (internet) playback through the stream cache.
+#[derive(Default)]
+pub struct OnlineState {
+    /// Cache key of the stream being loaded/played.
+    pub pending_id: Option<String>,
+    /// Synthetic track shown in the player bar (not part of the library).
+    pub track: Option<Track>,
+    /// Page URL used to resolve/download the stream.
+    pub source_url: Option<String>,
+    pub buffering: bool,
+    pub loaded: bool,
+    pub bytes: u64,
+    pub total: Option<u64>,
+    pub done: bool,
+    pub error: Option<String>,
+    pub done_flag: Option<Arc<AtomicBool>>,
+    pub failed_flag: Option<Arc<AtomicBool>>,
+}
+
 pub struct App {
     pub library: Library,
     pub user: UserData,
@@ -238,6 +263,9 @@ pub struct App {
     pub ai_rx: Receiver<AiEvent>,
     pub settings: SettingsDraft,
     pub telegram: crate::telegram_ui::TelegramState,
+    pub online: OnlineState,
+    pub stream_tx: Sender<StreamEvent>,
+    pub stream_rx: Receiver<StreamEvent>,
     /// ReplayGain gain factor of the loaded track (1.0 = no tag).
     pub normalization: f32,
     last_save: Instant,
@@ -399,6 +427,7 @@ impl App {
         };
         let (import_tx, import_rx) = mpsc::channel();
         let (ai_tx, ai_rx) = mpsc::channel();
+        let (stream_tx, stream_rx) = mpsc::channel();
         let categories_path = library_dir.join("categories.json");
         let categories = CategoriesStore::load(&categories_path).unwrap_or_default();
         let settings = SettingsDraft::from_config(&config, &user);
@@ -456,6 +485,9 @@ impl App {
                 ..AiState::default()
             },
             telegram: crate::telegram_ui::TelegramState::default(),
+            online: OnlineState::default(),
+            stream_tx,
+            stream_rx,
             ai_tx,
             ai_rx,
             settings,
@@ -470,6 +502,205 @@ impl App {
         self.current_id
             .as_deref()
             .and_then(|id| self.library.track(id))
+            .or(self.online.track.as_ref())
+    }
+
+    /// True when the track shown in the player bar is an online stream.
+    pub fn is_online_playing(&self) -> bool {
+        self.online.track.is_some()
+            && self
+                .current_id
+                .as_deref()
+                .map(|id| self.library.track(id).is_none())
+                .unwrap_or(true)
+    }
+
+    /// Play a YouTube/web candidate directly from the internet: resolve the
+    /// direct URL with yt-dlp, download into `cache/streams/` and start
+    /// playing after ~256 KiB. Nothing is added to the library.
+    pub fn play_online(
+        &mut self,
+        title: String,
+        artist: String,
+        duration: u32,
+        source_url: String,
+    ) {
+        let input = source_url.trim().to_string();
+        if input.is_empty() {
+            self.notice("Нет ссылки для онлайн-прослушивания", true);
+            return;
+        }
+        let id = streaming::cache_key(&input);
+        if self.online.pending_id.as_deref() == Some(id.as_str()) && self.online.buffering {
+            return;
+        }
+        self.engine.stop();
+        self.current_id = None;
+        self.loaded_for = None;
+        self.position = 0.0;
+        self.seek_preview = None;
+        let done = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicBool::new(false));
+        let track = Track {
+            id: format!("online:{id}"),
+            title: title.clone(),
+            artist: artist.clone(),
+            album: None,
+            duration,
+            path: String::new(),
+            cover_path: None,
+            added_at: unix_now(),
+            tg_msg_id: 0,
+            source: Some("youtube".to_string()),
+            source_url: Some(input.clone()),
+            content_hash: None,
+            cached_path: None,
+            stream_headers: None,
+        };
+        self.online = OnlineState {
+            pending_id: Some(id.clone()),
+            track: Some(track),
+            source_url: Some(input.clone()),
+            buffering: true,
+            loaded: false,
+            bytes: 0,
+            total: None,
+            done: false,
+            error: None,
+            done_flag: Some(Arc::clone(&done)),
+            failed_flag: Some(Arc::clone(&failed)),
+        };
+        let request = StreamRequest {
+            id,
+            input,
+            cache_dir: streaming::streams_dir(self.library.root()),
+            limit_mb: self.config.import.cache_limit_mb,
+            importer: minispot_importers::ImporterConfig::from_import_config(&self.config.import),
+            done,
+            failed,
+        };
+        streaming::spawn_stream(request, self.stream_tx.clone(), self.ctx.clone());
+        self.notice("Буферизация онлайн-потока…", false);
+    }
+
+    /// Poll stream worker events and start playback once ~256 KiB are cached.
+    pub fn poll_stream_events(&mut self) {
+        while let Ok(event) = self.stream_rx.try_recv() {
+            match event {
+                StreamEvent::Progress { id, bytes, total } => {
+                    if self.online.pending_id.as_deref() == Some(id.as_str()) {
+                        self.online.bytes = bytes;
+                        self.online.total = total;
+                    }
+                }
+                StreamEvent::Ready { id, path, duration } => {
+                    if self.online.pending_id.as_deref() != Some(id.as_str()) || self.online.loaded
+                    {
+                        continue;
+                    }
+                    self.online.loaded = true;
+                    self.online.buffering = false;
+                    if let Some(track) = self.online.track.as_mut() {
+                        if track.duration == 0 && duration > 0 {
+                            track.duration = duration;
+                        }
+                        if let Ok(relative) = path.strip_prefix(self.library.root()) {
+                            track.cached_path = Some(relative.display().to_string());
+                        }
+                    }
+                    let done = self
+                        .online
+                        .done_flag
+                        .clone()
+                        .unwrap_or_else(|| Arc::new(AtomicBool::new(true)));
+                    let failed = self
+                        .online
+                        .failed_flag
+                        .clone()
+                        .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+                    let duration_secs = self
+                        .online
+                        .track
+                        .as_ref()
+                        .map(|track| track.duration as f64)
+                        .unwrap_or(duration as f64);
+                    match self.engine.load_growing(&path, duration_secs, done, failed) {
+                        Ok(()) => {
+                            self.engine.set_volume(self.user.volume);
+                            self.engine.play();
+                            self.loaded_for = self
+                                .online
+                                .pending_id
+                                .as_ref()
+                                .map(|id| format!("online:{id}"));
+                            self.position = 0.0;
+                            self.seek_preview = None;
+                            if let Some(track) = self.online.track.clone() {
+                                self.mpris.set_track(&track, None);
+                            }
+                        }
+                        Err(err) => {
+                            self.online.error = Some(err.clone());
+                            self.online.loaded = false;
+                            self.notice(format!("Не удалось открыть онлайн-поток: {err}"), true);
+                        }
+                    }
+                }
+                StreamEvent::Completed { id, path } => {
+                    if self.online.pending_id.as_deref() == Some(id.as_str()) {
+                        self.online.done = true;
+                        if let Some(track) = self.online.track.as_mut() {
+                            if let Ok(relative) = path.strip_prefix(self.library.root()) {
+                                track.cached_path = Some(relative.display().to_string());
+                            }
+                        }
+                    }
+                }
+                StreamEvent::Failed { id, message } => {
+                    if self.online.pending_id.as_deref() == Some(id.as_str()) {
+                        self.online.buffering = false;
+                        self.online.error = Some(message.clone());
+                        let loaded_online = self
+                            .loaded_for
+                            .as_deref()
+                            .map(|value| value.starts_with("online:"))
+                            .unwrap_or(false);
+                        if loaded_online {
+                            self.stop_playback();
+                        }
+                        self.notice(format!("Онлайн-поток недоступен: {message}"), true);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Enqueue the currently playing online track for saving into the library.
+    pub fn save_online_to_library(&mut self) {
+        let Some(track) = self.online.track.clone() else {
+            self.notice("Нет онлайн-трека для сохранения", true);
+            return;
+        };
+        let Some(url) = self.online.source_url.clone() else {
+            self.notice("Неизвестна ссылка на источник", true);
+            return;
+        };
+        let resolved = minispot_importers::ResolvedTrack {
+            source: "youtube".to_string(),
+            source_url: url,
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            album: track.album.clone(),
+            duration: track.duration,
+            thumbnail_url: None,
+            match_query: None,
+            entries: Vec::new(),
+        };
+        self.enqueue_resolved(&resolved, &[true], None);
+        self.notice(
+            "Сохранение добавлено в очередь импорта (экран «Импорт»)",
+            false,
+        );
     }
 
     pub fn library_tracks_filtered(&self) -> Vec<&Track> {
@@ -527,6 +758,7 @@ impl App {
             View::Playlist(id) => self.playlist_tracks(id),
             View::Import
             | View::ImportLibrary
+            | View::Youtube
             | View::Categories
             | View::AiSearch
             | View::Recommendations
@@ -635,6 +867,7 @@ impl App {
             self.stop_playback();
             return;
         };
+        self.online = OnlineState::default();
         let path = self.library.audio_path(&track);
         self.normalization = audio_fx::replay_gain_factor(&path);
         if let Err(err) = self.engine.load(&path, track.duration as f64) {
@@ -669,6 +902,7 @@ impl App {
 
     fn stop_playback(&mut self) {
         self.engine.stop();
+        self.online = OnlineState::default();
         self.loaded_for = None;
         self.position = 0.0;
         self.seek_preview = None;
@@ -1187,6 +1421,10 @@ impl eframe::App for App {
         self.covers.poll(ctx);
         self.poll_import_events();
         self.poll_ai_events();
+        self.poll_stream_events();
+        if self.online.buffering {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         if let Some((kind, success)) = self.telegram.poll() {
             if kind == crate::telegram_ui::JobKind::Sync && success {
                 self.reload_library_from_disk();
@@ -1253,6 +1491,7 @@ impl eframe::App for App {
             match self.view {
                 View::Import => crate::ui::import::show(self, ctx, &mut actions),
                 View::ImportLibrary => crate::ui::import::show_library(self, ctx, &mut actions),
+                View::Youtube => crate::ui::youtube::show(self, ctx, &mut actions),
                 View::Categories => crate::ui::categories::show(self, ctx, &mut actions),
                 View::AiSearch => crate::ui::ai_search::show(self, ctx, &mut actions),
                 View::Recommendations => crate::ui::recommendations::show(self, ctx, &mut actions),
@@ -1332,6 +1571,8 @@ mod tests {
             source: None,
             source_url: None,
             content_hash: None,
+            cached_path: None,
+            stream_headers: None,
         }
     }
 

@@ -250,11 +250,11 @@ pub fn show(app: &mut App, ctx: &Context, actions: &mut Vec<Action>) {
                                                     .add(
                                                         Button::new(
                                                             RichText::new("Скачать")
-                                                                .color(palette.on_accent)
-                                                                .font(theme::bold(12.0)),
+                                                                .color(palette.text)
+                                                                .size(12.0),
                                                         )
-                                                        .fill(palette.accent)
-                                                        .stroke(Stroke::NONE)
+                                                        .fill(palette.bg)
+                                                        .stroke(Stroke::new(1.0_f32, palette.border))
                                                         .rounding(7.0)
                                                         .min_size(vec2(0.0, 28.0)),
                                                     )
@@ -265,6 +265,28 @@ pub fn show(app: &mut App, ctx: &Context, actions: &mut Vec<Action>) {
                                                     app.notice(
                                                         "Скачивание добавлено в очередь импорта (экран «Импорт»)",
                                                         false,
+                                                    );
+                                                }
+                                                let url = candidate.url.clone().unwrap_or_default();
+                                                if ui
+                                                    .add(
+                                                        Button::new(
+                                                            RichText::new("Играть онлайн")
+                                                                .color(palette.on_accent)
+                                                                .font(theme::bold(12.0)),
+                                                        )
+                                                        .fill(palette.accent)
+                                                        .stroke(Stroke::NONE)
+                                                        .rounding(7.0)
+                                                        .min_size(vec2(0.0, 28.0)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    app.play_online(
+                                                        candidate.title.clone(),
+                                                        candidate.artist.clone(),
+                                                        candidate.duration,
+                                                        url,
                                                     );
                                                 }
                                             },

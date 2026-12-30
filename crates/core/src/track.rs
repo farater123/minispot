@@ -34,6 +34,13 @@ pub struct Track {
     /// SHA-256 of the audio file (used for deduplication).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_hash: Option<String>,
+    /// Relative path to the cached online stream file (`cache/streams/...`),
+    /// when the track was streamed from the internet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_path: Option<String>,
+    /// HTTP headers required to fetch the stream (e.g. Referer/User-Agent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_headers: Option<std::collections::BTreeMap<String, String>>,
 }
 
 impl Track {
@@ -106,6 +113,8 @@ mod tests {
             source: None,
             source_url: None,
             content_hash: None,
+            cached_path: None,
+            stream_headers: None,
         };
         assert_eq!(track.display_title(), "Без названия");
         assert_eq!(track.display_artist(), "Неизвестный исполнитель");

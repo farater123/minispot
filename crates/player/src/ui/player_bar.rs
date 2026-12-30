@@ -70,7 +70,16 @@ fn left_section(ui: &mut Ui, rect: Rect, app: &mut App, actions: &mut Vec<Action
         actions.push(Action::ToggleFullscreen);
     }
 
-    let like_w = if track.is_some() { 36.0 } else { 0.0 };
+    let online = app.is_online_playing();
+    let like_w = if track.is_some() {
+        if online {
+            112.0
+        } else {
+            36.0
+        }
+    } else {
+        0.0
+    };
     let text_x = cover_rect.right() + 12.0;
     let text_right = rect.right() - like_w - 4.0;
     let text_rect = Rect::from_min_max(
@@ -78,10 +87,25 @@ fn left_section(ui: &mut Ui, rect: Rect, app: &mut App, actions: &mut Vec<Action
         pos2(text_right.max(text_x + 40.0), rect.bottom()),
     );
     let (title, artist) = match &track {
-        Some(t) => (
-            t.display_title().to_string(),
-            t.display_artist().to_string(),
-        ),
+        Some(t) => {
+            let artist = if app.online.buffering {
+                let total = app
+                    .online
+                    .total
+                    .map(|total| format!(" / {:.1} МБ", total as f64 / 1_048_576.0))
+                    .unwrap_or_default();
+                format!(
+                    "Буферизация… {:.0} КБ{}",
+                    app.online.bytes as f64 / 1024.0,
+                    total
+                )
+            } else if online {
+                format!("Онлайн · {}", t.display_artist())
+            } else {
+                t.display_artist().to_string()
+            };
+            (t.display_title().to_string(), artist)
+        }
         None => (
             "Ничего не играет".to_string(),
             "Выберите трек в библиотеке".to_string(),
@@ -149,6 +173,29 @@ fn left_section(ui: &mut Ui, rect: Rect, app: &mut App, actions: &mut Vec<Action
                 palette.accent,
                 2.0,
             );
+        }
+        if online {
+            let save_rect = Rect::from_center_size(
+                pos2(rect.right() - 86.0, rect.center().y),
+                vec2(78.0, 28.0),
+            );
+            if ui
+                .put(
+                    save_rect,
+                    eframe::egui::Button::new(
+                        eframe::egui::RichText::new("Сохранить")
+                            .size(11.5)
+                            .color(palette.text),
+                    )
+                    .fill(palette.bg)
+                    .stroke(eframe::egui::Stroke::new(1.0_f32, palette.border))
+                    .rounding(7.0),
+                )
+                .on_hover_text("Сохранить онлайн-трек в библиотеку")
+                .clicked()
+            {
+                app.save_online_to_library();
+            }
         }
     }
 }

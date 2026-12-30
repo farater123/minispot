@@ -9,8 +9,11 @@
 //! audio is never held in memory as a whole.
 
 use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use log::{debug, warn};
 use rodio::source::SeekError;
@@ -21,7 +24,7 @@ use symphonia::core::codecs::{
 };
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::{FormatOptions, FormatReader, Packet, SeekMode, SeekTo};
-use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
+use symphonia::core::io::{MediaSource, MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 use symphonia::core::units::{Time, TimeBase};
@@ -29,6 +32,49 @@ use symphonia::default::{get_codecs, get_probe};
 
 /// Number of consecutive undecodable packets tolerated before giving up.
 const MAX_DECODE_RETRIES: usize = 3;
+
+/// A cache file that is still being downloaded: reads at the current end block
+/// until more data arrives, the download completes (`done`) or fails (`failed`).
+struct GrowingFile {
+    file: File,
+    done: Arc<AtomicBool>,
+    failed: Arc<AtomicBool>,
+}
+
+impl Read for GrowingFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let started = Instant::now();
+        loop {
+            let read = self.file.read(buf)?;
+            if read > 0 {
+                return Ok(read);
+            }
+            if self.done.load(Ordering::SeqCst) || self.failed.load(Ordering::SeqCst) {
+                return Ok(0);
+            }
+            if started.elapsed() > Duration::from_secs(120) {
+                return Ok(0);
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+}
+
+impl Seek for GrowingFile {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.file.seek(pos)
+    }
+}
+
+impl MediaSource for GrowingFile {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        self.file.metadata().ok().map(|meta| meta.len())
+    }
+}
 
 /// A lazily decoded audio file implementing `rodio::Source`.
 pub struct FileSource {
@@ -52,8 +98,27 @@ impl FileSource {
         if len == 0 {
             return Err("файл пуст".to_string());
         }
+        Self::from_source(Box::new(file), path)
+    }
 
-        let mss = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
+    /// Open a cache file that is still being written by the stream downloader.
+    /// Reads block at EOF until `done` or `failed` is set.
+    pub fn open_growing(
+        path: &Path,
+        done: Arc<AtomicBool>,
+        failed: Arc<AtomicBool>,
+    ) -> Result<Self, String> {
+        let file = File::open(path).map_err(|err| format!("не удалось открыть файл: {err}"))?;
+        let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+        if len == 0 {
+            return Err("файл пуст".to_string());
+        }
+        let source = GrowingFile { file, done, failed };
+        Self::from_source(Box::new(source), path)
+    }
+
+    fn from_source(source: Box<dyn MediaSource>, path: &Path) -> Result<Self, String> {
+        let mss = MediaSourceStream::new(source, MediaSourceStreamOptions::default());
         let mut hint = Hint::new();
         if let Some(ext) = path.extension().and_then(|ext| ext.to_str()) {
             hint.with_extension(&ext.to_ascii_lowercase());

@@ -82,7 +82,13 @@ fn finalize_download(
         .with_context(|| format!("не удалось создать {}", audio_dir.display()))?;
 
     // Normalise the file name to `<id>.<ext>` if yt-dlp produced something else.
+    // yt-dlp prints an absolute path while `desired` may be relative: both can
+    // point to the very same file, and deleting `desired` first would delete
+    // the freshly downloaded audio. Compare canonical paths before moving.
     let mut audio_path = actual;
+    if !audio_path.is_file() {
+        anyhow::bail!("скачанный файл не найден: {}", audio_path.display());
+    }
     let ext = audio_path
         .extension()
         .and_then(|ext| ext.to_str())
@@ -90,11 +96,22 @@ fn finalize_download(
         .to_ascii_lowercase();
     let desired = audio_dir.join(format!("{id}.{ext}"));
     if audio_path != desired {
-        if desired.exists() {
-            let _ = std::fs::remove_file(&desired);
-        }
-        if std::fs::rename(&audio_path, &desired).is_ok() {
+        let same_file = match (
+            std::fs::canonicalize(&audio_path),
+            std::fs::canonicalize(&desired),
+        ) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        };
+        if same_file {
             audio_path = desired;
+        } else {
+            if desired.exists() {
+                let _ = std::fs::remove_file(&desired);
+            }
+            if std::fs::rename(&audio_path, &desired).is_ok() {
+                audio_path = desired;
+            }
         }
     }
     let file_name = audio_path
@@ -143,6 +160,8 @@ fn finalize_download(
         source: non_empty(Some(resolved.source.clone())),
         source_url: non_empty(Some(resolved.source_url.clone())),
         content_hash,
+        cached_path: None,
+        stream_headers: None,
     };
     Ok(ImportedTrack {
         track,
@@ -337,6 +356,8 @@ pub fn rebuild_index(library_dir: &Path) -> Result<Index> {
                 source: previous.as_ref().and_then(|t| t.source.clone()),
                 source_url: previous.as_ref().and_then(|t| t.source_url.clone()),
                 content_hash: sha256_file(&path).ok(),
+                cached_path: None,
+                stream_headers: None,
             });
         }
     }
@@ -428,6 +449,8 @@ mod tests {
             source: Some("youtube".into()),
             source_url: Some("https://youtu.be/a".into()),
             content_hash: None,
+            cached_path: None,
+            stream_headers: None,
         });
         existing.save(&dir.join("index.json")).expect("save");
         // Note: `Index::upsert` without a file path field; write manually.
@@ -444,5 +467,35 @@ mod tests {
         let saved = Index::load(&dir.join("index.json")).expect("load");
         assert_eq!(saved.len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finalize_keeps_file_when_actual_is_absolute_and_library_relative() {
+        let rel = PathBuf::from("target").join(format!(
+            "minispot-finalize-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&rel);
+        let audio = rel.join("audio");
+        std::fs::create_dir_all(&audio).expect("mkdir");
+        let file = audio.join("imp_test.m4a");
+        std::fs::write(&file, b"not-really-m4a-but-a-file").expect("write");
+        let actual = std::fs::canonicalize(&file).expect("canonicalize");
+        let resolved = ResolvedTrack {
+            source: "youtube".into(),
+            source_url: "https://www.youtube.com/watch?v=test".into(),
+            title: "Test".into(),
+            artist: "Artist".into(),
+            ..ResolvedTrack::default()
+        };
+        let imported = finalize_download(&resolved, &rel, "imp_test", actual).expect("finalize");
+        assert!(
+            imported.audio_path.is_file(),
+            "downloaded file must survive"
+        );
+        assert_eq!(imported.track.path, "audio/imp_test.m4a");
+        assert!(imported.track.content_hash.is_some());
+        let _ = std::fs::remove_dir_all(&rel);
     }
 }

@@ -17,6 +17,7 @@ mod icons;
 mod imports;
 mod mpris;
 mod settings;
+mod streaming;
 mod telegram_ui;
 mod theme;
 mod ui;

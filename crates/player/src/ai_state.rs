@@ -9,7 +9,9 @@ use minispot_core::{
     build_shelves, hour_of_day, shelves_to_cache, unix_now, AiCache, AiClient, AiConfig, AiError,
     Candidate, CandidateSource, CategoriesStore, RecsCache, Shelf, Track,
 };
-use minispot_importers::{search_youtube, ImporterConfig, ResolvedTrack};
+use minispot_importers::{
+    search_youtube, update_yt_dlp, yt_dlp_version, ImporterConfig, ResolvedTrack,
+};
 
 use crate::app::App;
 
@@ -59,6 +61,9 @@ pub enum AiEvent {
     WebSearched(Result<(String, Vec<Candidate>), String>),
     ConnectionChecked(Result<String, AiFailure>),
     RecsWebDone(Result<(String, Vec<Candidate>), String>),
+    YtSearched(Result<(String, Vec<Candidate>), String>),
+    YtVersion(Result<String, String>),
+    YtUpdated(Result<String, String>),
 }
 
 /// UI state of the "Категории" and "ИИ-поиск" screens.
@@ -96,6 +101,17 @@ pub struct AiState {
     pub recs_external_query: String,
     pub recs_error: Option<String>,
     pub recs_initialized: bool,
+
+    // "Искать в YouTube" screen and yt-dlp status.
+    pub yt_query: String,
+    pub yt_results: Vec<Candidate>,
+    pub yt_loading: bool,
+    pub yt_error: Option<String>,
+    pub yt_note: Option<String>,
+    pub yt_version: Option<Result<String, String>>,
+    pub yt_checking: bool,
+    pub yt_updating: bool,
+    pub yt_update_result: Option<Result<String, String>>,
 }
 
 /// Spawn categorisation of the whole library in a background thread.
@@ -255,6 +271,52 @@ pub fn spawn_ai_search(
     });
 }
 
+fn youtube_candidates(tracks: Vec<ResolvedTrack>, query: &str) -> Vec<Candidate> {
+    tracks
+        .into_iter()
+        .map(|track| Candidate {
+            track_id: None,
+            title: track.title.clone(),
+            artist: track.display_artist().to_string(),
+            album: None,
+            duration: track.duration,
+            source: CandidateSource::Youtube,
+            url: Some(track.source_url.clone()),
+            query: Some(query.to_string()),
+            score: 50.0,
+        })
+        .collect()
+}
+
+/// Spawn a direct YouTube search via yt-dlp (the "Искать в YouTube" screen).
+pub fn spawn_yt_search(query: String, importer: ImporterConfig, tx: Sender<AiEvent>, ctx: Context) {
+    thread::spawn(move || {
+        let result = search_youtube(&query, 12, &importer)
+            .map(|tracks| (query.clone(), youtube_candidates(tracks, &query)))
+            .map_err(|err| format!("{err:#}"));
+        let _ = tx.send(AiEvent::YtSearched(result));
+        ctx.request_repaint();
+    });
+}
+
+/// Spawn `yt-dlp --version`.
+pub fn spawn_yt_version(importer: ImporterConfig, tx: Sender<AiEvent>, ctx: Context) {
+    thread::spawn(move || {
+        let result = yt_dlp_version(&importer);
+        let _ = tx.send(AiEvent::YtVersion(result));
+        ctx.request_repaint();
+    });
+}
+
+/// Spawn `yt-dlp -U`.
+pub fn spawn_yt_update(importer: ImporterConfig, tx: Sender<AiEvent>, ctx: Context) {
+    thread::spawn(move || {
+        let result = update_yt_dlp(&importer);
+        let _ = tx.send(AiEvent::YtUpdated(result));
+        ctx.request_repaint();
+    });
+}
+
 /// Spawn an anonymous yt-dlp search for external recommendation candidates.
 pub fn spawn_recs_web_search(
     query: String,
@@ -362,6 +424,47 @@ pub fn resolved_from_candidate(candidate: &Candidate) -> ResolvedTrack {
 }
 
 impl App {
+    /// Search YouTube directly (internet) via yt-dlp for the "Искать в
+    /// YouTube" screen. Does not touch the local library.
+    pub fn start_yt_search(&mut self) {
+        let query = self.ai.yt_query.trim().to_string();
+        if query.is_empty() {
+            self.notice("Введите запрос для поиска в YouTube", true);
+            return;
+        }
+        if self.ai.yt_loading {
+            return;
+        }
+        self.ai.yt_loading = true;
+        self.ai.yt_error = None;
+        self.ai.yt_note = None;
+        self.ai.yt_results.clear();
+        let importer = ImporterConfig::from_import_config(&self.config.import);
+        spawn_yt_search(query, importer, self.ai_tx.clone(), self.ctx.clone());
+    }
+
+    /// Check the installed yt-dlp version.
+    pub fn check_ytdlp_version(&mut self) {
+        if self.ai.yt_checking {
+            return;
+        }
+        self.ai.yt_checking = true;
+        self.ai.yt_version = None;
+        let importer = ImporterConfig::from_import_config(&self.config.import);
+        spawn_yt_version(importer, self.ai_tx.clone(), self.ctx.clone());
+    }
+
+    /// Update yt-dlp (`yt-dlp -U`).
+    pub fn update_ytdlp(&mut self) {
+        if self.ai.yt_updating {
+            return;
+        }
+        self.ai.yt_updating = true;
+        self.ai.yt_update_result = None;
+        let importer = ImporterConfig::from_import_config(&self.config.import);
+        spawn_yt_update(importer, self.ai_tx.clone(), self.ctx.clone());
+    }
+
     /// Build/refresh recommendation shelves (from the 6–12 h cache unless
     /// `force`) and kick off an external yt-dlp search for the first query.
     pub fn refresh_recommendations(&mut self, force: bool) {
@@ -695,6 +798,40 @@ impl App {
                         self.ai.search_note = None;
                     }
                 }
+            }
+            AiEvent::YtSearched(result) => {
+                self.ai.yt_loading = false;
+                match result {
+                    Ok((query, candidates)) => {
+                        self.ai.yt_query = query;
+                        self.ai.yt_results = candidates;
+                        self.ai.yt_error = None;
+                        if self.ai.yt_results.is_empty() {
+                            self.ai.yt_note =
+                                Some("YouTube не вернул результатов — уточните запрос".into());
+                        }
+                    }
+                    Err(err) => {
+                        self.ai.yt_error = Some(err);
+                    }
+                }
+            }
+            AiEvent::YtVersion(result) => {
+                self.ai.yt_checking = false;
+                match &result {
+                    Ok(version) => self.notice(format!("yt-dlp: {version}"), false),
+                    Err(err) => self.notice(err.clone(), true),
+                }
+                self.ai.yt_version = Some(result);
+            }
+            AiEvent::YtUpdated(result) => {
+                self.ai.yt_updating = false;
+                match &result {
+                    Ok(message) => self.notice(format!("yt-dlp обновлён: {message}"), false),
+                    Err(err) => self.notice(err.clone(), true),
+                }
+                self.ai.yt_update_result = Some(result);
+                self.check_ytdlp_version();
             }
             AiEvent::RecsWebDone(result) => {
                 self.ai.recs_external_loading = false;

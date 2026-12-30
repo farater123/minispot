@@ -312,6 +312,8 @@ mod tests {
             source: None,
             source_url: None,
             content_hash: None,
+            cached_path: None,
+            stream_headers: None,
         };
         assert!(index.upsert(duplicate_msg));
         assert_eq!(index.len(), 2);
@@ -335,6 +337,8 @@ mod tests {
             source: Some("youtube".into()),
             source_url: Some("https://youtu.be/abc".into()),
             content_hash: Some("hash-a".into()),
+            cached_path: None,
+            stream_headers: None,
         };
         assert!(index.insert_dedup(track.clone()));
         assert!(!index.insert_dedup(track.clone()));

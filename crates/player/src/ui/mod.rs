@@ -12,6 +12,7 @@ pub mod queue;
 pub mod recommendations;
 pub mod settings;
 pub mod sidebar;
+pub mod youtube;
 
 use std::hash::Hash;
 use std::path::PathBuf;

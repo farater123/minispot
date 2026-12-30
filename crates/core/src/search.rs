@@ -156,6 +156,8 @@ mod tests {
             source: None,
             source_url: None,
             content_hash: None,
+            cached_path: None,
+            stream_headers: None,
         }
     }
 
