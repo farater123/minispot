@@ -391,7 +391,7 @@ impl AiClient {
     pub fn new(config: &AiConfig, cache_path: &Path) -> Result<Self, AiError> {
         let base_url = config.effective_base_url();
         crate::config::validate_ai_base_url(&base_url).map_err(AiError::InvalidConfig)?;
-        let client = crate::http::blocking_client(Duration::from_secs(config.timeout_secs.max(5)))
+        let client = crate::http::blocking_client(Duration::from_secs(config.timeout_sec.max(5)))
             .map_err(AiError::Network)?;
         let cache = AiCache::load(cache_path);
         Ok(Self {
@@ -401,7 +401,7 @@ impl AiClient {
             model: config.effective_model(),
             temperature: config.clamped_temperature(),
             batch_size: config.clamped_batch_size(),
-            timeout: Duration::from_secs(config.timeout_secs.max(5)),
+            timeout: Duration::from_secs(config.timeout_sec.max(5)),
             max_retries: config.max_retries.min(6),
             rate_limit: Duration::from_millis(config.rate_limit_ms.min(60_000)),
             client,

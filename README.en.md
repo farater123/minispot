@@ -1,0 +1,185 @@
+# minispot
+
+A minimalist desktop music player for a local library, with Telegram sync,
+link import, online streaming and optional AI features.
+
+[Русская версия](README.md) · [FAQ](FAQ.md) · [Privacy](PRIVACY.md) ·
+[Disclaimer](DISCLAIMER.md) · [Changelog](CHANGELOG.md)
+
+## Crates
+
+| Crate | Purpose |
+|-------|---------|
+| `crates/core` | Shared types: tracks, `index.json`, playlists, queue, search, `user_data.json`, sectioned `config.toml`, categories, AI client, recommendations |
+| `crates/sync` | Telegram MTProto sync CLI (user account) and `import` subcommand |
+| `crates/importers` | Unified `yt-dlp` wrapper (search/resolve/download/stream/update), Spotify, library downloads, tags, hashes, index rebuild |
+| `crates/player` | `egui`/`eframe` + `rodio`/`symphonia` player; network only on explicit user action |
+
+## Features
+
+**Player**
+
+- Library with fuzzy search and sorting, queue, playlists, favourites, history.
+- Playback of mp3, flac, ogg/vorbis, wav, m4a (AAC/ALAC), webm/opus, mkv with a
+  custom streaming `symphonia` decoder, exact seek and lazy file reads.
+- Play/pause, next/prev, seek, volume, shuffle, repeat, crossfade, ReplayGain.
+- Mini player and full-screen view, dark/light/system theme, accents, UI scale.
+- MPRIS (Linux) / SMTC (Windows) and hotkeys
+  (`Space`, `←`/`→`, `↑`/`↓`, `N`/`P`, `/`/`Ctrl+F`, `Esc`).
+- Online streaming: `yt-dlp` resolves a direct audio URL, the file is downloaded
+  into `cache/streams/`, playback starts after ~256 KiB, LRU cleanup follows
+  `[import] cache_limit_mb`, HTTP 403 is retried. The player bar shows buffering
+  and offers “Save” to add the track to the library.
+
+**Telegram (`sync` and Settings → Telegram)**
+
+- User-account login: phone → code → 2FA; the session file is stored with `0600`.
+- Login, connection check, sync and logout right from the UI (a child `sync`
+  process, no terminal needed); “Log out” deletes the session file.
+- Multiple channels (`channel` + `channels`), public `@username` and private
+  invite links, `--check`, `--login`, `--daemon`, `--import-telethon-session`.
+- Deduplication by `tg_msg_id` and SHA-256, tags/covers via `lofty`, log rotation,
+  SOCKS5 proxy, `scan_limit`.
+
+**Import and yt-dlp**
+
+- “Import” screen: link/playlist preview with checkboxes, download queue with
+  progress, Spotify YouTube-match warning.
+- “Import library” screen and `sync import`: Spotify CSV/link, YouTube Music,
+  SoundCloud, VK, Yandex Music, `import_manifest.json`, playlist creation.
+- “Search YouTube” screen: direct `yt-dlp` search (no local library), online
+  playback or download into the library.
+- Unified `yt-dlp` wrapper: search, resolve, download, `stream_url`, version
+  check, `yt-dlp -U`, max 2 concurrent processes, timeouts, clear errors.
+- `yt-dlp` is **not bundled**. The “Download yt-dlp” button fetches the official
+  binary from GitHub into the user data folder only when clicked; a manual path
+  can be set in `[import] yt_dlp` or Settings → Import.
+
+**AI (provider-agnostic)**
+
+- Providers: `tooken`, `openai`, `openrouter`, `ollama` (no key), `custom`;
+  OpenAI-compatible `POST {base_url}/chat/completions`, connection check.
+- Key from `api_key_env` (wins) or `api_key`; masked in logs/UI
+  (`tc_live_***`, `sk-***`); HTTP 402/balance and key errors handled.
+- **AI categorisation**: genre/mood/language/era/custom categories, batches of
+  20–50 tracks (only `track_id`, title, artist), `library/categories.json`,
+  cache, auto-playlists, re-run.
+- **AI search goes straight to the internet**: the LLM suggests up to 6 queries,
+  `yt-dlp` searches YouTube (up to ~15 deduplicated candidates); the local
+  library is not used. Without a key or on AI failure it falls back to plain
+  YouTube search.
+- YouTube candidates can be played online or downloaded into the library.
+
+**Recommendations**
+
+- Local shelves: “Because you listened to <artist>”, “Long time no listen”,
+  “Mood”, “New for you”.
+- Signals: history, likes, playlists, categories, skips. History is never uploaded.
+- External requests are only `yt-dlp` searches for “New for you” (disable with
+  `external_enabled`). Cache `library/cache/recs.json`, freshness
+  `refresh_hours` (1–24 h, 6–12 recommended).
+
+**Settings and data**
+
+- `config.toml` sections: `[telegram]`, `[import]`, `[ai]`, `[ui]`,
+  `[recommendations]`; legacy flat Telegram keys migrate automatically.
+- UI editing: Telegram, Import, AI, Appearance, Player, Recommendations, Data
+  (clear caches, rebuild `index.json`, export/import `user_data.json`).
+
+## Build
+
+Requires Rust 1.78+ (edition 2021). Linux system packages:
+
+- `pkg-config`, `libasound2-dev` (ALSA);
+- `libxkbcommon-dev`, `libx11-dev`, `libxcb1-dev`, `libxrandr-dev`, `libxi-dev`,
+  `libxcursor-dev`, `libgl1-mesa-dev`, `libdbus-1-dev` (window/OpenGL).
+
+```bash
+cargo build --release
+# binaries: target/release/player and target/release/sync
+./scripts/install.sh   # ~/.local/bin/minispot-player, minispot-sync, .desktop
+```
+
+## Run
+
+```bash
+./target/release/player --config config.toml --library ./library
+./target/release/sync --config config.toml --once
+./target/release/sync --config config.toml --daemon
+```
+
+`player` options: `--config FILE`, `--library DIR` (or `MINISPOT_LIBRARY`),
+`--data-dir DIR` (or `MINISPOT_DATA_DIR`), `--help`.
+
+`sync` options: `--config FILE`, `--login`, `--check`, `--channel @name`,
+`--library DIR`, `--limit N`, `--import-telethon-session FILE`, `import` command.
+
+### config.toml
+
+Copy `config.example.toml` to `config.toml` in the user data folder
+(Linux: `~/.config/minispot/`, Windows: `%APPDATA%\minispot\`) or next to the
+binary. All sections are optional. See `config.example.toml` for every field.
+
+**Never commit `config.toml`, session files, `library/` or logs.**
+`config.example.toml` contains placeholders only.
+
+### Library layout
+
+```
+library/
+├── index.json
+├── audio/<id>.<ext>
+├── covers/<id>.<ext>
+└── cache/
+    ├── recs.json
+    └── streams/<id>.<ext>
+```
+
+## AI providers
+
+| Provider | Default base_url | Default model |
+|----------|------------------|---------------|
+| `tooken` | `https://tooken.club/v1` | `deepseek-v4.1-flash-1214` |
+| `openai` | `https://api.openai.com/v1` | `gpt-4o-mini` |
+| `openrouter` | `https://openrouter.ai/api/v1` | `openai/gpt-4o-mini` |
+| `ollama` | `http://localhost:11434/v1` | `llama3.2` |
+| `custom` | set manually | set manually |
+
+`base_url` must be HTTPS; plain HTTP is allowed only for localhost (Ollama).
+Set the key via `api_key_env` (preferred) or `api_key` in the local `config.toml`.
+Extra key profiles: `[[ai.keys]]`.
+
+## Release and privacy
+
+```bash
+./scripts/ci.sh                     # fmt + clippy -D warnings + tests
+./scripts/check-release.sh          # repo and artifacts: no secrets/music
+./scripts/build-linux-release.sh    # dist/: tar.gz and .deb
+```
+
+- Release artifacts never contain `library/`, `cache/`, `session*`, `config.toml`,
+  `user_data.json`, logs, music or `yt-dlp`.
+- Windows: `scripts/package-windows.ps1` builds a zip and (if Inno Setup is
+  installed) an `.exe` installer with shortcuts; see `scripts/minispot.iss`.
+- GitHub Actions: `ci.yml` (fmt/clippy/test on Linux and Windows) and
+  `release.yml` (artifacts on `v*` tags).
+- Details: [PRIVACY.md](PRIVACY.md), [DISCLAIMER.md](DISCLAIMER.md),
+  [FAQ.md](FAQ.md), [AUDIT.md](AUDIT.md).
+
+## Quality and limitations
+
+- `#![forbid(unsafe_code)]` in every crate; no `unwrap()`/`expect()` in runtime code.
+- Tested: `index.json`, `user_data.json`, queue, playlists, search, decoder/seek,
+  engine, MPRIS, config (migration/masking), categories, AI replies/errors,
+  recommendations, yt-dlp/Spotify, index rebuild, stream cache.
+- **Tray icon is not implemented** (MPRIS/SMTC and hotkeys are used instead).
+- Decoder: mp3, flac, ogg/vorbis, wav, mp4 (AAC/ALAC), webm/opus, mkv.
+- Without `ffmpeg`, yt-dlp saves the best stream (m4a/webm/opus); mp3 128/192/320
+  requires `ffmpeg`.
+- Spotify does not provide audio: tracks are matched on YouTube and marked as match.
+- Clean-VM checks on Windows/Ubuntu/Debian and publishing a GitHub release require
+  the respective environments; CI is configured to build artifacts automatically.
+
+## License
+
+MIT (see `LICENSE`). Disclaimer: [DISCLAIMER.md](DISCLAIMER.md).

@@ -64,6 +64,7 @@ pub enum AiEvent {
     YtSearched(Result<(String, Vec<Candidate>), String>),
     YtVersion(Result<String, String>),
     YtUpdated(Result<String, String>),
+    YtDownloaded(Result<String, String>),
 }
 
 /// UI state of the "Категории" and "ИИ-поиск" screens.
@@ -112,6 +113,8 @@ pub struct AiState {
     pub yt_checking: bool,
     pub yt_updating: bool,
     pub yt_update_result: Option<Result<String, String>>,
+    pub yt_downloading: bool,
+    pub yt_download_result: Option<Result<String, String>>,
 }
 
 /// Spawn categorisation of the whole library in a background thread.
@@ -308,6 +311,63 @@ pub fn spawn_yt_version(importer: ImporterConfig, tx: Sender<AiEvent>, ctx: Cont
     });
 }
 
+/// Download a standalone yt-dlp binary into `<data_dir>/bin/` on explicit
+/// user request (release builds never bundle yt-dlp). Returns the saved path.
+pub fn spawn_download_ytdlp(data_dir: PathBuf, tx: Sender<AiEvent>, ctx: Context) {
+    thread::spawn(move || {
+        let result = (|| -> Result<String, String> {
+            let (asset, file_name) = if cfg!(target_os = "windows") {
+                ("yt-dlp.exe", "yt-dlp.exe")
+            } else if cfg!(target_os = "macos") {
+                ("yt-dlp_macos", "yt-dlp")
+            } else {
+                ("yt-dlp_linux", "yt-dlp")
+            };
+            let url = format!("https://github.com/yt-dlp/yt-dlp/releases/latest/download/{asset}");
+            let bin_dir = data_dir.join("bin");
+            std::fs::create_dir_all(&bin_dir)
+                .map_err(|err| format!("не удалось создать {}: {err}", bin_dir.display()))?;
+            let target = bin_dir.join(file_name);
+            let tmp = bin_dir.join(format!("{file_name}.download"));
+            let client = minispot_core::http::blocking_client(std::time::Duration::from_secs(300))?;
+            let mut response = client
+                .get(&url)
+                .send()
+                .map_err(|err| format!("не удалось скачать yt-dlp: {err}"))?;
+            if !response.status().is_success() {
+                return Err(format!(
+                    "GitHub вернул HTTP {} при скачивании yt-dlp",
+                    response.status().as_u16()
+                ));
+            }
+            let mut file = std::fs::File::create(&tmp)
+                .map_err(|err| format!("не удалось создать {}: {err}", tmp.display()))?;
+            let copied = std::io::copy(&mut response, &mut file)
+                .map_err(|err| format!("ошибка загрузки yt-dlp: {err}"))?;
+            drop(file);
+            if copied < 512 * 1024 {
+                let _ = std::fs::remove_file(&tmp);
+                return Err("скачанный файл yt-dlp подозрительно мал — повторите попытку".into());
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755));
+            }
+            if target.exists() {
+                let _ = std::fs::remove_file(&target);
+            }
+            std::fs::rename(&tmp, &target).map_err(|err| {
+                let _ = std::fs::remove_file(&tmp);
+                format!("не удалось сохранить {}: {err}", target.display())
+            })?;
+            Ok(target.display().to_string())
+        })();
+        let _ = tx.send(AiEvent::YtDownloaded(result));
+        ctx.request_repaint();
+    });
+}
+
 /// Spawn `yt-dlp -U`.
 pub fn spawn_yt_update(importer: ImporterConfig, tx: Sender<AiEvent>, ctx: Context) {
     thread::spawn(move || {
@@ -452,6 +512,26 @@ impl App {
         self.ai.yt_version = None;
         let importer = ImporterConfig::from_import_config(&self.config.import);
         spawn_yt_version(importer, self.ai_tx.clone(), self.ctx.clone());
+    }
+
+    /// Download yt-dlp into the user data folder on explicit user request.
+    pub fn download_ytdlp(&mut self) {
+        if self.ai.yt_downloading {
+            return;
+        }
+        self.ai.yt_downloading = true;
+        self.ai.yt_download_result = None;
+        spawn_download_ytdlp(self.data_dir.clone(), self.ai_tx.clone(), self.ctx.clone());
+    }
+
+    /// Persist the path to a newly downloaded yt-dlp and refresh its status.
+    pub fn set_ytdlp_path(&mut self, path: String) {
+        self.config.import.yt_dlp = Some(path.clone());
+        self.settings.yt_dlp = path;
+        if let Err(err) = self.config.save(&self.config_path) {
+            self.notice(err, true);
+        }
+        self.check_ytdlp_version();
     }
 
     /// Update yt-dlp (`yt-dlp -U`).
@@ -832,6 +912,17 @@ impl App {
                 }
                 self.ai.yt_update_result = Some(result);
                 self.check_ytdlp_version();
+            }
+            AiEvent::YtDownloaded(result) => {
+                self.ai.yt_downloading = false;
+                match &result {
+                    Ok(path) => {
+                        self.notice(format!("yt-dlp скачан: {path}"), false);
+                        self.set_ytdlp_path(path.clone());
+                    }
+                    Err(err) => self.notice(err.clone(), true),
+                }
+                self.ai.yt_download_result = Some(result);
             }
             AiEvent::RecsWebDone(result) => {
                 self.ai.recs_external_loading = false;

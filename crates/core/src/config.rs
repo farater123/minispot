@@ -201,8 +201,8 @@ pub struct AiConfig {
     pub temperature: f32,
     /// Number of tracks sent per categorisation request (clamped to 20..=50).
     pub batch_size: usize,
-    #[serde(alias = "timeout_sec")]
-    pub timeout_secs: u64,
+    #[serde(alias = "timeout_secs")]
+    pub timeout_sec: u64,
     pub max_retries: u32,
     /// Minimum pause between two network calls, in milliseconds.
     pub rate_limit_ms: u64,
@@ -226,7 +226,7 @@ impl Default for AiConfig {
             model: String::new(),
             temperature: 0.2,
             batch_size: 30,
-            timeout_secs: 60,
+            timeout_sec: 60,
             max_retries: 3,
             rate_limit_ms: 1000,
             keys: Vec::new(),

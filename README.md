@@ -1,111 +1,183 @@
 # minispot
 
-Минималистичный офлайн-плеер для музыки из Telegram-канала.
+Минималистичный десктопный плеер для локальной музыки с синхронизацией из
+Telegram, импортом по ссылке, онлайн-прослушиванием и опциональным ИИ.
 
-Состоит из четырёх крейтов:
+[English version](README.en.md) · [FAQ](FAQ.md) · [Приватность](PRIVACY.md) ·
+[Дисклеймер](DISCLAIMER.md) · [Changelog](CHANGELOG.md)
+
+## Состав
 
 | Крейт | Назначение |
 |-------|------------|
-| `crates/core` | Общие типы: модель трека, `index.json`, плейлисты, очередь, поиск, `user_data.json`, `config.toml`, манифест импорта, категории, ИИ-клиент |
-| `crates/sync` | CLI-синхронизатор Telegram (MTProto, user-аккаунт) + подкоманда `import` для переноса библиотек |
-| `crates/importers` | Импорт по ссылке: `yt-dlp` (YouTube/YouTube Music, SoundCloud, VK, Яндекс.Музыка), Spotify Web API/CSV, скачивание в библиотеку, теги, хеши, пересборка `index.json` |
-| `crates/player` | Десктопный плеер на `egui`/`eframe` + `rodio`/`symphonia`; сеть — только по явному действию пользователя (импорт, ИИ) |
+| `crates/core` | Общие типы: трек, `index.json`, плейлисты, очередь, поиск, `user_data.json`, секционный `config.toml`, категории, ИИ-клиент, рекомендации |
+| `crates/sync` | CLI-синхронизатор Telegram (MTProto, user-аккаунт) и подкоманда `import` |
+| `crates/importers` | Единый `yt-dlp` (поиск/resolve/скачивание/поток/обновление), Spotify, скачивание в библиотеку, теги, хеши, пересборка индекса |
+| `crates/player` | Плеер на `egui`/`eframe` + `rodio`/`symphonia`; сеть — только по явному действию пользователя |
 
 ## Возможности
 
-**sync**
+**Плеер**
 
-- Вход по user-аккаунту: телефон → код → пароль 2FA; сессия grammers хранится в JSON-файле с правами `0600`.
-- Импорт существующей Telethon-сессии (`--import-telethon-session`).
-- Публичные каналы (`@username`, `t.me/username`) и приватные инвайт-ссылки (`t.me/+...`).
-- Скачивание `audio/*` и документов с аудио в `library/audio/`.
-- Извлечение тегов (название, исполнитель, альбом, длительность, встроенная обложка) через `lofty`.
-- Дедупликация по `tg_msg_id` и SHA-256 файла.
-- Обложки в `library/covers/`, индекс в `library/index.json`.
-- `sync.log` с ротацией по размеру.
-- Режимы `--once` (по умолчанию) и `--daemon` с интервалом `interval_sec`.
-- Опциональный SOCKS5-прокси и ограничение числа просматриваемых сообщений.
-- Незавершённые загрузки (`.*.part`) удаляются при следующем запуске.
+- Библиотека с fuzzy-поиском и сортировкой, очередь, плейлисты, избранное, история.
+- Воспроизведение mp3, flac, ogg/vorbis, wav, m4a (AAC/ALAC), webm/opus, mkv —
+  собственный потоковый декодер `symphonia` с точным seek и ленивым чтением.
+- Play/pause, next/prev, seek, громкость, shuffle, repeat, кроссфейд,
+  ReplayGain-нормализация.
+- Мини-плеер и полноэкранный вид, тёмная/светлая/системная тема, акценты,
+  масштаб интерфейса.
+- MPRIS (Linux) / SMTC (Windows), горячие клавиши
+  (`Space`, `←`/`→`, `↑`/`↓`, `N`/`P`, `/`/`Ctrl+F`, `Esc`).
+- Онлайн-прослушивание: `yt-dlp` получает прямой аудиопоток, файл пишется в
+  `cache/streams/`, воспроизведение стартует после ~256 КБ, LRU-очистка по
+  `[import] cache_limit_mb`, повтор при HTTP 403. В плеере виден статус
+  буферизации и кнопка «Сохранить» для добавления в библиотеку.
 
-**player**
+**Telegram (`sync` и Настройки → Telegram)**
 
-- Библиотека с поиском (fuzzy-подсветка совпадений) и сортировкой по названию, исполнителю, дате добавления и длительности.
-- Воспроизведение mp3, flac, ogg/vorbis, wav, а также m4a (AAC/ALAC) — собственный потоковый декодер на `symphonia` с точным seek и ленивым чтением с диска (аудио не держится в памяти целиком).
-- Play/pause, next/prev, seek, громкость, shuffle, repeat (off/all/one).
-- Очередь: добавление («+» на треке или контекстное меню), «сыграть следующим», удаление, очистка, переход к треку.
-- Плейлисты: создание, переименование, удаление, добавление/удаление треков, drag-and-drop сортировка.
-- Избранное (лайки) и история прослушивания.
-- Мини-плеер внизу и полноэкранный вид с большой обложкой.
-- Сохранение плейлистов, лайков, истории, очереди, текущего трека и позиции, громкости, темы и акцента в `user_data.json`.
-- Тёмная и светлая тема, 6 предустановленных акцентов.
-- Векторные иконки, скругления 8 px, минимальный размер окна 900×600.
-- MPRIS (Linux) / SMTC (Windows) через `souvlaki`: медиа-клавиши, метаданные, позиция, громкость.
-- Горячие клавиши: `Space` — play/pause, `←`/`→` — ±5 с, `↑`/`↓` — громкость, `N`/`P` — следующий/предыдущий, `/` или `Ctrl+F` — поиск, `Esc` — выйти из полноэкранного вида.
-- Импорт по ссылке (экран «Импорт»): превью плейлистов/альбомов с чекбоксами, очередь загрузок с индивидуальным и общим прогрессом, предупреждение о YouTube-match для Spotify.
-- Импорт библиотеки (экран «Импорт библиотеки» и `sync import`): Spotify CSV (Exportify) / ссылка, YouTube Music, SoundCloud, ВК, Яндекс.Музыка, `import_manifest.json`; создание плейлистов в `user_data.json`.
-- ИИ-категоризация (экран «Категории»): жанр/настроение/язык/эпоха/кастомные категории, `library/categories.json`, кэш, автоплейлисты, «Перекатегоризировать».
-- ИИ-поиск (экран «ИИ-поиск»): локальный fuzzy → LLM → кандидаты с YouTube (yt-dlp) с кнопками «Скачать» / «Это не то, искать дальше» и уточнением запроса.
-- Экран «Настройки»: Telegram, Импорт (yt-dlp, ffmpeg, качество, Spotify-ключи, папка библиотеки), ИИ (base_url, ключ, модель, температура, батч, свои профили ключей), Внешний вид (тема тёмная/светлая/системная, акцент, масштаб, обложки), Плеер (поведение в конце трека, кроссфейд, нормализация громкости), Данные (очистка кэша категорий, пересоздание `index.json`, экспорт/импорт `user_data.json`).
+- Вход по user-аккаунту: телефон → код → 2FA; сессия хранится с правами `0600`.
+- Вход, проверка соединения, синхронизация и выход прямо из UI (дочерний
+  процесс `sync`, без терминала); «Выйти» удаляет файл сессии.
+- Несколько каналов (`channel` + `channels`), публичные `@username` и приватные
+  инвайт-ссылки, `--check`, `--login`, `--daemon`, `--import-telethon-session`.
+- Дедупликация по `tg_msg_id` и SHA-256, теги и обложки через `lofty`,
+  ротация `sync.log`, SOCKS5-прокси, `scan_limit`.
+
+**Импорт и yt-dlp**
+
+- Экран «Импорт»: превью ссылки/плейлиста с чекбоксами, очередь загрузок с
+  прогрессом, предупреждение о YouTube-match для Spotify.
+- Экран «Импорт библиотеки» и `sync import`: Spotify CSV/ссылка, YouTube Music,
+  SoundCloud, VK, Яндекс.Музыка, `import_manifest.json`, создание плейлистов.
+- Экран «Искать в YouTube»: прямой поиск через `yt-dlp` (библиотека не
+  используется), онлайн-прослушивание или скачивание в библиотеку.
+- Единая обёртка `yt-dlp`: поиск, resolve, скачивание, `stream_url`, проверка
+  версии, `yt-dlp -U`, ограничение параллельных процессов (2), таймауты,
+  понятные ошибки.
+- `yt-dlp` **не входит в релиз**. Кнопка «Скачать yt-dlp» загружает официальный
+  бинарник с GitHub в папку данных пользователя только по нажатию; путь можно
+  задать вручную в `[import] yt_dlp` или в Настройках → Импорт.
+
+**ИИ (провайдер-агностичный)**
+
+- Провайдеры: `tooken`, `openai`, `openrouter`, `ollama` (без ключа), `custom`;
+  OpenAI-совместимый `POST {base_url}/chat/completions`, проверка соединения.
+- Ключ из `api_key_env` (приоритет) или `api_key`; маскирование в логах/UI
+  (`tc_live_***`, `sk-***`); обработка HTTP 402/баланса и ошибок ключа.
+- **ИИ-категоризация**: жанр/настроение/язык/эпоха/кастомные категории,
+  батчи 20–50 треков (только `track_id`, название, исполнитель),
+  `library/categories.json`, кэш, автоплейлисты, повторный запуск.
+- **ИИ-поиск сразу в интернете**: LLM предлагает до 6 поисковых запросов,
+  `yt-dlp` ищет на YouTube (до ~15 кандидатов, дедуп по URL); локальная
+  библиотека не участвует. Без ключа или при ошибке ИИ — обычный поиск YouTube.
+- Кандидаты YouTube можно слушать онлайн или скачать в библиотеку.
+
+**Рекомендации**
+
+- Локальные полки: «Потому что вы слушали <artist>», «Давно не слушали»,
+  «Под настроение», «Новое для вас».
+- Сигналы: история, лайки, плейлисты, категории, пропуски. История никуда не
+  отправляется.
+- Внешние запросы — только `yt-dlp` search для полки «Новое для вас» (можно
+  отключить `external_enabled`). Кэш `library/cache/recs.json`, свежесть
+  `refresh_hours` (1–24 ч, рекомендуется 6–12).
+
+**Настройки и данные**
+
+- Секции `config.toml`: `[telegram]`, `[import]`, `[ai]`, `[ui]`,
+  `[recommendations]`; старые плоские ключи Telegram мигрируют автоматически.
+- Редактирование из UI: Telegram, Импорт, ИИ, Внешний вид, Плеер,
+  Рекомендации, Данные (очистка кэша, пересборка `index.json`, экспорт/импорт
+  `user_data.json`).
 
 ## Структура репозитория
 
 ```
-crates/core      общие типы и логика (thiserror, reqwest+rustls, toml)
-crates/importers импорт по ссылке и перенос библиотек (yt-dlp, lofty, sha2)
-crates/sync      синхронизатор Telegram (anyhow, tokio, tracing, grammers, lofty)
-crates/player    плеер (egui/eframe, rodio, symphonia, souvlaki)
-assets/          иконка окна и обложка по умолчанию
-scripts/ci.sh    локальный аналог CI: fmt + clippy + test
+crates/core        общие типы и логика (thiserror, reqwest+rustls, toml)
+crates/importers   yt-dlp, Spotify, загрузка в библиотеку (lofty, sha2)
+crates/sync        синхронизатор Telegram (anyhow, tokio, tracing, grammers)
+crates/player      плеер (egui/eframe, rodio, symphonia, souvlaki)
+assets/            иконка окна и обложка по умолчанию
+scripts/           ci.sh, check-release.sh, install.sh, build-linux-release.sh,
+                   package-windows.ps1, minispot.iss
+docs/              см. README.en.md, FAQ.md, PRIVACY.md, DISCLAIMER.md, CHANGELOG.md
 config.example.toml
 ```
 
 ## Сборка
 
-Требуется Rust 1.78+ (edition 2021). Для сборки `player` на Linux нужны системные
-библиотеки:
+Требуется Rust 1.78+ (edition 2021). На Linux нужны системные библиотеки:
 
-- `pkg-config`, `libasound2-dev` (ALSA) — вывод звука;
-- `libxkbcommon-dev`, `libx11-dev`, `libgl1-mesa-dev` / `libegl1-mesa-dev` — окно и OpenGL.
+- `pkg-config`, `libasound2-dev` (ALSA) — звук;
+- `libxkbcommon-dev`, `libx11-dev`, `libxcb1-dev`, `libxrandr-dev`,
+  `libxi-dev`, `libxcursor-dev`, `libgl1-mesa-dev`, `libdbus-1-dev` — окно/OpenGL.
 
 ```bash
 cargo build --release
+# бинарники: target/release/player и target/release/sync
 ```
 
-Бинарники появятся в `target/release/sync` и `target/release/player`.
-
-## sync: настройка и запуск
-
-1. Получите `api_id` и `api_hash` на <https://my.telegram.org> → API development tools.
-2. Скопируйте `config.example.toml` в `config.toml` и заполните поля:
-
-```toml
-api_id = 123456
-api_hash = "0123456789abcdef0123456789abcdef"
-channel = "@some_music_channel"   # или https://t.me/+inviteHash
-library_dir = "library"
-interval_sec = 900
-# proxy = "socks5://127.0.0.1:9050"
-# session_path = "/home/user/.local/share/minispot/session"
-# scan_limit = 1000
-# max_log_bytes = 5242880
-```
-
-3. Первый запуск попросит телефон, код подтверждения и пароль 2FA (если включён).
-   Сессия сохранится в `session_path` (по умолчанию `~/.local/share/minispot/session`).
+Быстрая установка для текущего пользователя:
 
 ```bash
+./scripts/install.sh            # ~/.local/bin/minispot-player, minispot-sync, .desktop
+./scripts/install.sh --prefix /usr/local
+```
+
+## Запуск
+
+```bash
+./target/release/player --config config.toml --library ./library
 ./target/release/sync --config config.toml --once
 ./target/release/sync --config config.toml --daemon
 ```
 
-Полезные опции:
+Опции `player`: `--config FILE`, `--library DIR` (или `MINISPOT_LIBRARY`),
+`--data-dir DIR` (или `MINISPOT_DATA_DIR`), `--help`.
 
-- `--login` — принудительный повторный вход (старая сессия сохраняется в `.bak`);
-- `--import-telethon-session path/to/file.session` — импорт Telethon-сессии (SQLite);
-- `--channel @name` и `--library DIR` — переопределить значения из конфига;
-- `--limit N` — просмотреть только N последних сообщений канала.
+Опции `sync`: `--config FILE`, `--login`, `--check` (проверить сессию без
+синхронизации), `--channel @name`, `--library DIR`, `--limit N`,
+`--import-telethon-session FILE`, подкоманда `import`.
 
-Приватный канал по инвайт-ссылке: аккаунт вступит в канал, если ещё не состоит в нём.
+### config.toml
+
+Скопируйте `config.example.toml` в `config.toml` в папку данных пользователя
+(Linux: `~/.config/minispot/`, Windows: `%APPDATA%\minispot\`) или рядом с
+бинарником. Все секции опциональны.
+
+```toml
+library_dir = "library"
+
+[telegram]
+api_id = 0
+api_hash = "PUT_YOUR_API_HASH"
+channel = "https://t.me/example_channel"
+channels = []
+interval_sec = 900
+
+[import]
+quality = "best"           # best | 128 | 192 | 320
+cache_limit_mb = 2048
+# yt_dlp = "yt-dlp"
+# ffmpeg = "ffmpeg"
+
+[ai]
+provider = "tooken"        # tooken | openai | openrouter | ollama | custom
+base_url = ""              # пусто = значение провайдера
+model = ""                 # пусто = значение провайдера
+api_key_env = "MINISPOT_AI_KEY"
+temperature = 0.2
+batch_size = 30
+timeout_sec = 60
+
+[recommendations]
+enabled = true
+external_enabled = true
+refresh_hours = 6
+```
+
+**Никогда не коммитьте `config.toml`, файлы сессий, `library/` и логи.**
+`config.example.toml` содержит только плейсхолдеры.
 
 ### Формат библиотеки
 
@@ -113,166 +185,72 @@ interval_sec = 900
 library/
 ├── index.json
 ├── audio/<id>.<ext>
-└── covers/<id>.<ext>
+├── covers/<id>.<ext>
+└── cache/
+    ├── recs.json
+    └── streams/<id>.<ext>
 ```
 
-`index.json` — массив объектов:
+`index.json` — массив треков; `path`/`cover_path` относительны папки библиотеки.
+У импортированных треков есть `source`, `source_url`, `content_hash`,
+`cached_path`, `stream_headers`.
 
-```json
-{
-  "id": "tg_364",
-  "title": "Название",
-  "artist": "Исполнитель",
-  "album": null,
-  "duration": 116,
-  "path": "audio/tg_364.mp3",
-  "cover_path": "covers/tg_364.jpg",
-  "added_at": 1798650000,
-  "tg_msg_id": 364
-}
-```
-
-`path` и `cover_path` относительны директории библиотеки.
-
-## player: запуск
+## Перенос библиотеки
 
 ```bash
-./target/release/player --library ./library
-# или
-./target/release/player --library ./library --data-dir ~/.local/share/minispot
-```
-
-- `--library DIR` — директория с `index.json` (по умолчанию `./library` или `MINISPOT_LIBRARY`);
-- `--data-dir DIR` — директория профиля `user_data.json` (по умолчанию системная, `~/.local/share/minispot` на Linux, или `MINISPOT_DATA_DIR`);
-- `--help` — справка по аргументам и горячим клавишам.
-
-Плеер не обращается к сети сам по себе: ни обновлений, ни телеметрии, ни аналитики. Сетевые запросы выполняются только по явному действию пользователя — импорт ссылки, ИИ-поиск и ИИ-категоризация.
-
-### user_data.json
-
-Хранит плейлисты, лайки, историю, очередь, текущий трек и позицию, громкость,
-shuffle/repeat, выбранный раздел, тему и акцент. Запись атомарная, автосохранение
-раз в 5 секунд при изменениях и при закрытии окна. При отсутствии или повреждении
-файла используются значения по умолчанию, а ссылки на отсутствующие в библиотеке
-треки вычищаются.
-
-## yt-dlp и импорт по ссылке
-
-Импорт и скачивание аудио выполняются внешней программой `yt-dlp`:
-
-```bash
-pip install -U yt-dlp        # или pip3 install --user --break-system-packages yt-dlp
-# либо sudo apt install yt-dlp
-```
-
-Путь можно не настраивать, если `yt-dlp` есть в `PATH`; иначе укажите его в
-`config.toml` (`[import] yt_dlp = "/path/to/yt-dlp"`) или в Настройках → Импорт.
-Если программа не найдена, экран «Импорт» показывает понятную ошибку с
-инструкцией по установке.
-
-Поддерживаемые ссылки: YouTube, YouTube Music, SoundCloud, VK, Яндекс.Музыка,
-Bandcamp и другие сайты, известные yt-dlp, а также Spotify (`open.spotify.com`,
-`spotify:` URI). Для Spotify нужны `spotify_client_id` и `spotify_client_secret`
-в `[import]` (Web API, client credentials) либо CSV-экспорт Exportify; аудио
-берётся с YouTube по запросу «исполнитель — название» и помечается как match.
-
-Дедупликация: по `tg_msg_id`, `source_url` и SHA-256 содержимого файла.
-Импортированные треки получают поля `source`, `source_url`, `content_hash` в
-`index.json`; обложки сохраняются в `covers/`.
-
-## Перенос библиотеки (`sync import` и экран «Импорт библиотеки»)
-
-```bash
-# JSON-манифест вида [{"source":"spotify:track:...","title":"...","artist":"...","album":"...","duration":213,"playlist":"Любимое"}]
 sync --config config.toml import --manifest import_manifest.json
-
-# CSV Exportify (или простой title,artist,album,duration)
 sync --config config.toml import --csv playlist.csv --playlist "Мой плейлист"
-
-# Ссылка на плейлист/альбом (Spotify, YTM, SoundCloud, VK, Яндекс.Музыка)
 sync --config config.toml import --url "https://music.youtube.com/playlist?list=..."
-
-# Дополнительно: --library DIR, --user-data FILE, --limit N
 ```
 
-Каждый трек ищется и скачивается через yt-dlp, добавляется в `index.json`, а
-указанные в манифесте плейлисты создаются в `user_data.json` с сохранением
-порядка треков. В плеере то же самое доступно на экране «Импорт библиотеки»:
-выбор источника, поле ссылки/файла, превью списка, кнопки «Импортировать всё»
-и «Выбрать».
+То же доступно на экране «Импорт библиотеки».
 
-## ИИ: категории и поиск (tooken.club)
+## ИИ-провайдеры
 
-Провайдер по умолчанию — `https://tooken.club/v1` (OpenAI-совместимый
-`POST /chat/completions`, модель `deepseek-v4.1-flash-1214`). Ключ хранится
-только в локальном `config.toml` (секция `[ai]`), в репозитории его нет:
-в `config.example.toml` стоит плейсхолдер `tc_live_REPLACE_WITH_YOUR_KEY`.
-**Не коммитьте `config.toml` с реальным ключом.** Свои ключи можно добавлять
-и переключать в Настройках → ИИ (`[[ai.keys]]`).
+| Провайдер | base_url по умолчанию | Модель по умолчанию |
+|-----------|-----------------------|---------------------|
+| `tooken` | `https://tooken.club/v1` | `deepseek-v4.1-flash-1214` |
+| `openai` | `https://api.openai.com/v1` | `gpt-4o-mini` |
+| `openrouter` | `https://openrouter.ai/api/v1` | `openai/gpt-4o-mini` |
+| `ollama` | `http://localhost:11434/v1` | `llama3.2` |
+| `custom` | задаётся вручную | задаётся вручную |
 
-- **Категоризация**: `categorize_tracks` отправляет батчи по 20–50 треков
-  (только `track_id`, `title`, `artist`), возвращает JSON
-  `[{"track_id":"...","categories":["жанр: ...","настроение: ...","язык: ...","эпоха: ..."]}]`.
-  Результат инкрементально пишется в `library/categories.json`, кэшируется в
-  `library/ai_cache.json`. Есть таймауты, retry с экспоненциальным backoff,
-  rate limit и fallback без категории для неудачного батча.
-- **ИИ-поиск**: `ai_search(query, library)` сначала ищет локально (fuzzy), при
-  малом числе совпадений спрашивает LLM (контекст — только id/название/исполнитель),
-  а при отсутствии результата экран предлагает кандидатов с YouTube (yt-dlp,
-  по 3 карточки): «Скачать» / «Это не то, искать дальше» / «Нет нужного трека»
-  с уточнением запроса.
-- **Баланс ключа**: при HTTP 402 или сообщении провайдера о балансе/квоте
-  показывается уведомление «API-ключ не работает: баланс закончился…»,
-  ключ помечается статусом «баланс закончился» в Настройках → ИИ, а
-  категоризация/поиск не падают молча.
+`base_url` должен использовать HTTPS; HTTP разрешён только для localhost
+(например, Ollama). Ключ можно задать через `api_key_env` (приоритет) или
+`api_key` в локальном `config.toml`. Дополнительные профили ключей — `[[ai.keys]]`.
 
-## Настройки
-
-Экран «Настройки» в сайдбаре редактирует `config.toml` (Telegram, Импорт, ИИ,
-Внешний вид, Плеер) и `user_data.json` (тема, акцент, масштаб, обложки,
-поведение в конце трека, кроссфейд, нормализация громкости). Кнопка
-«Применить» сохраняет файлы и применяет изменения без перезапуска (новая папка
-библиотеки — после перезапуска). Раздел «Данные»: очистка кэша категорий,
-пересоздание `index.json` из файлов на диске, экспорт/импорт `user_data.json`.
-Секция `[ui]` в `config.toml` при наличии переопределяет значения профиля при
-старте. Для переавторизации Telegram кнопка показывает команду
-`sync --config config.toml --login`.
-
-## Качество и тесты
+## Релиз и приватность
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-# или всё сразу:
-./scripts/ci.sh
+./scripts/ci.sh                     # fmt + clippy -D warnings + test
+./scripts/check-release.sh          # репозиторий и артефакты без секретов/музыки
+./scripts/build-linux-release.sh    # dist/: tar.gz и .deb
 ```
 
-- `unsafe` запрещён (`#![forbid(unsafe_code)]` во всех крейтах).
-- В `sync` используется `anyhow`, в `core` — `thiserror`; логирование: `tracing` в `sync`, `log` + `env_logger` в `player` (`RUST_LOG=debug` для подробностей).
-- В рантайм-коде нет `unwrap()`/`expect()`; аудио декодируется и обложки декодируются в фоновых потоках, UI-поток не блокируется.
-- Покрыты тестами: `index.json` и `user_data.json`, дедупликация, плейлисты, очередь (shuffle/repeat), поиск, декодер и seek, движок воспроизведения, MPRIS-утилиты, парсинг ссылок и конфига, манифест/CSV, категории, парсинг ответов и ошибок ИИ, импортёры yt-dlp/Spotify, пересборка индекса, аудио-эффекты.
+- Релизные артефакты не содержат `library/`, `cache/`, `session*`, `config.toml`,
+  `user_data.json`, логов, музыки и `yt-dlp`.
+- Windows: `scripts/package-windows.ps1` собирает zip и (при наличии Inno Setup)
+  установщик `.exe` с ярлыками; см. `scripts/minispot.iss`.
+- GitHub Actions: `ci.yml` (fmt/clippy/test на Linux и Windows) и `release.yml`
+  (сборка артефактов по тегу `v*`).
+- Подробности: [PRIVACY.md](PRIVACY.md), [DISCLAIMER.md](DISCLAIMER.md),
+  [FAQ.md](FAQ.md), [AUDIT.md](AUDIT.md).
 
-## Ограничения
+## Качество и ограничения
 
-- **Трей не реализован**: для управления из фона используются MPRIS (Linux) / SMTC (Windows), а также горячие клавиши при активном окне. Это сознательное решение, чтобы не тащить дополнительные зависимости и не усложнять завершение приложения.
-- MPRIS-позиция обновляется раз в ~2 секунды (ограничение цикла обработки событий `souvlaki`).
-- Встроенный декодер поддерживает контейнеры mp3, flac, ogg/vorbis, wav, mp4 (AAC/ALAC). Форматы вне этого списка пропускаются с предупреждением в логе.
-- Плеер рассчитан на локальную библиотеку, сформированную `sync` или импортом; ручное редактирование `index.json` возможно, но должно сохранять схему.
-- Аудио со Spotify не скачивается: треки сопоставляются на YouTube через yt-dlp (в UI это явно помечается как match).
-- Без `ffmpeg` yt-dlp не может конвертировать в mp3: сохраняется лучший аудиопоток (m4a/webm/opus), а качество 128/192/320 применяется только при наличии ffmpeg.
-
-## Производительность
-
-Цели: ~40–80 МБ RAM в фоне, ~0% CPU в паузе, бинарник ~15–30 МБ.
-
-| Метрика | Значение |
-|---------|----------|
-| Размер `target/release/player` | 9,0 МиБ (9 464 128 байт) |
-| Размер `target/release/sync` | 5,9 МиБ (6 231 024 байт) |
-| RSS в паузе (библиотека из 136 треков, Xvfb + программный OpenGL Mesa) | ~160 МиБ суммарно, из них ~50 МиБ — разделяемые библиотеки и ~82 МиБ — анонимная память (heap плеера + буферы программного растеризатора); PSS ~134 МиБ |
-| CPU в паузе | ~1 % (на Xvfb с программным GL; на GPU-драйвере — около 0 %) |
+- `#![forbid(unsafe_code)]` во всех крейтах; в рантайме нет `unwrap()`/`expect()`.
+- Покрыты тестами: `index.json`, `user_data.json`, очередь, плейлисты, поиск,
+  декодер/seek, движок, MPRIS, конфиг (включая миграцию и маскирование),
+  категории, ИИ-ответы и ошибки, рекомендации, yt-dlp/Spotify, пересборка
+  индекса, потоковый кэш.
+- **Трей не реализован** (используются MPRIS/SMTC и горячие клавиши).
+- Встроенный декодер: mp3, flac, ogg/vorbis, wav, mp4 (AAC/ALAC), webm/opus, mkv.
+- Без `ffmpeg` yt-dlp сохраняет лучший поток (m4a/webm/opus); mp3 128/192/320 —
+  только при наличии `ffmpeg`.
+- Spotify не отдаёт аудио: треки сопоставляются на YouTube и помечаются как match.
+- Проверка на чистых Windows/Ubuntu/Debian VM и публикация GitHub-релиза требуют
+  соответствующих окружений; в CI подготовлены автоматические сборки.
 
 ## Лицензия
 
-MIT (см. `LICENSE`).
+MIT (см. `LICENSE`). Дисклеймер — в [DISCLAIMER.md](DISCLAIMER.md).

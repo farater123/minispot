@@ -165,11 +165,28 @@ pub fn show(app: &mut App, ctx: &Context, _actions: &mut Vec<Action>) {
             if small_button(ui, "Обновить yt-dlp", false, &palette) {
                 app.update_ytdlp();
             }
+            if small_button(ui, "Скачать yt-dlp", false, &palette) {
+                app.download_ytdlp();
+            }
         });
         if let Some(result) = &app.ai.yt_update_result {
             let (text, color) = match result {
                 Ok(message) => (format!("Обновление: {message}"), palette.accent),
                 Err(err) => (format!("Обновление не удалось: {err}"), palette.danger),
+            };
+            ui.label(RichText::new(text).size(12.0).color(color));
+        }
+        if app.ai.yt_downloading {
+            ui.label(
+                RichText::new("Скачиваю yt-dlp с GitHub…")
+                    .size(12.0)
+                    .color(palette.muted),
+            );
+        }
+        if let Some(result) = &app.ai.yt_download_result {
+            let (text, color) = match result {
+                Ok(path) => (format!("yt-dlp сохранён: {path}"), palette.accent),
+                Err(err) => (format!("Не удалось скачать yt-dlp: {err}"), palette.danger),
             };
             ui.label(RichText::new(text).size(12.0).color(color));
         }

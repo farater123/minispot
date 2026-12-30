@@ -121,6 +121,7 @@ struct Pending {
     tg_sync: bool,
     yt_check: bool,
     yt_update: bool,
+    yt_download: bool,
 }
 
 pub fn show(app: &mut App, ctx: &Context, _actions: &mut Vec<Action>) {
@@ -350,6 +351,9 @@ pub fn show(app: &mut App, ctx: &Context, _actions: &mut Vec<Action>) {
                         if button(ui, "Обновить yt-dlp", false, &palette) {
                             pending.yt_update = true;
                         }
+                        if button(ui, "Скачать yt-dlp", false, &palette) {
+                            pending.yt_download = true;
+                        }
                     });
                     if let Some(result) = &app.ai.yt_update_result {
                         row(ui, "Обновление", &palette, |ui| {
@@ -360,6 +364,22 @@ pub fn show(app: &mut App, ctx: &Context, _actions: &mut Vec<Action>) {
                             ui.label(RichText::new(text).size(12.5).color(color));
                         });
                     }
+                    if let Some(result) = &app.ai.yt_download_result {
+                        row(ui, "Загрузка", &palette, |ui| {
+                            let (text, color) = match result {
+                                Ok(path) => (format!("сохранён: {path}"), palette.accent),
+                                Err(err) => (err.clone(), palette.danger),
+                            };
+                            ui.label(RichText::new(text).size(12.5).color(color));
+                        });
+                    }
+                    ui.label(
+                        RichText::new(
+                            "yt-dlp не входит в сборку. Кнопка «Скачать yt-dlp» загружает официальный бинарник с GitHub в папку данных пользователя (data_dir/bin) только по вашему нажатию.",
+                        )
+                        .size(12.0)
+                        .color(palette.muted),
+                    );
                     row(ui, "Путь к ffmpeg", &palette, |ui| {
                         input(
                             ui,
@@ -840,6 +860,9 @@ pub fn show(app: &mut App, ctx: &Context, _actions: &mut Vec<Action>) {
             app.notice(err, true);
         }
         app.update_ytdlp();
+    }
+    if pending.yt_download {
+        app.download_ytdlp();
     }
     if pending.reset_recs {
         app.reset_recommendations();

@@ -27,6 +27,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      - name: Privacy check
+        run: ./scripts/check-release.sh
 
   windows:
     runs-on: windows-latest
