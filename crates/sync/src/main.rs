@@ -1,3 +1,200 @@
-fn main() {
-    println!("sync: implemented in stage 3");
+//! `sync` — downloads audio from a Telegram channel into the local library.
+//!
+//! Uses a user account (MTProto via grammers), never a bot. The library format
+//! is shared with the player through `minispot-core`.
+
+mod config;
+mod dedup;
+mod logging;
+mod metadata;
+mod session;
+mod telegram;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use clap::{Parser, ValueHint};
+use tracing::{error, info, warn};
+
+use crate::config::{Config, Paths};
+use crate::session::FileSession;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "sync",
+    version,
+    about = "Синхронизация музыки из Telegram-канала в локальную библиотеку minispot"
+)]
+struct Cli {
+    /// Путь к config.toml
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath, default_value = "config.toml")]
+    config: PathBuf,
+
+    /// Синхронизировать один раз и выйти (режим по умолчанию)
+    #[arg(long, conflicts_with = "daemon")]
+    once: bool,
+
+    /// Работать постоянно, проверяя канал каждые interval_sec секунд
+    #[arg(long, conflicts_with = "once")]
+    daemon: bool,
+
+    /// Принудительный вход по телефону/коду/2FA (текущая сессия сохраняется в .bak)
+    #[arg(long, conflicts_with = "import_telethon_session")]
+    login: bool,
+
+    /// Импортировать существующую Telethon-сессию (SQLite) в сессию grammers
+    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath)]
+    import_telethon_session: Option<PathBuf>,
+
+    /// Переопределить канал из конфига (@username или ссылка)
+    #[arg(long, value_name = "CHANNEL")]
+    channel: Option<String>,
+
+    /// Переопределить library_dir из конфига
+    #[arg(long, value_name = "DIR", value_hint = ValueHint::DirPath)]
+    library: Option<PathBuf>,
+
+    /// Сколько последних сообщений канала просматривать за проход
+    #[arg(long, value_name = "N")]
+    limit: Option<usize>,
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+
+    let config_path = &cli.config;
+    let mut config = Config::load(config_path)?;
+    if let Some(channel) = &cli.channel {
+        config.channel = channel.clone();
+    }
+    if let Some(limit) = cli.limit {
+        if limit == 0 {
+            bail!("--limit должен быть больше нуля");
+        }
+        config.scan_limit = Some(limit);
+    }
+    config.validate()?;
+
+    let config_dir = config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut paths = config.resolve_paths(config_dir);
+    if let Some(library) = &cli.library {
+        paths.library_dir = if library.is_absolute() {
+            library.clone()
+        } else {
+            std::env::current_dir()
+                .context("не удалось определить текущую директорию")?
+                .join(library)
+        };
+    }
+
+    logging::init(&paths.log_file, paths.max_log_bytes)?;
+    info!(
+        "minispot sync {} | канал: {} | библиотека: {} | сессия: {}",
+        env!("CARGO_PKG_VERSION"),
+        config.channel,
+        paths.library_dir.display(),
+        paths.session_path.display()
+    );
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("не удалось создать tokio runtime")?;
+    runtime.block_on(run(cli, config, paths))
+}
+
+async fn run(cli: Cli, config: Config, paths: Paths) -> Result<()> {
+    // Forced re-login: keep the old session as a backup, then start clean.
+    if cli.login && paths.session_path.exists() {
+        let backup = paths.session_path.with_extension("bak");
+        if backup.exists() {
+            std::fs::remove_file(&backup)
+                .with_context(|| format!("не удалось удалить старый бэкап {}", backup.display()))?;
+        }
+        std::fs::rename(&paths.session_path, &backup)
+            .with_context(|| format!("не удалось сохранить бэкап сессии {}", backup.display()))?;
+        info!("старая сессия сохранена в {}", backup.display());
+    }
+
+    if let Some(telethon_path) = &cli.import_telethon_session {
+        if paths.session_path.exists() && !cli.login {
+            info!(
+                "сессия {} уже существует — импорт Telethon пропущен (используйте --login, чтобы пересоздать)",
+                paths.session_path.display()
+            );
+        } else {
+            FileSession::import_telethon(telethon_path, &paths.session_path).with_context(
+                || {
+                    format!(
+                        "не удалось импортировать Telethon-сессию {}",
+                        telethon_path.display()
+                    )
+                },
+            )?;
+            info!(
+                "Telethon-сессия импортирована в {}",
+                paths.session_path.display()
+            );
+        }
+    }
+
+    let session = Arc::new(FileSession::open(&paths.session_path)?);
+    let proxy = config.proxy_url();
+    if let Some(proxy) = &proxy {
+        info!("используем SOCKS5-прокси {proxy}");
+    }
+    let (client, runner_task) = telegram::spawn_client(config.api_id, proxy, Arc::clone(&session));
+
+    let result = run_with_client(&cli, &config, &paths, &client).await;
+
+    // Graceful shutdown of the sender pool.
+    client.disconnect();
+    let _ = tokio::time::timeout(Duration::from_secs(5), runner_task).await;
+    result
+}
+
+async fn run_with_client(
+    cli: &Cli,
+    config: &Config,
+    paths: &Paths,
+    client: &grammers_client::Client,
+) -> Result<()> {
+    telegram::ensure_authorized(client, &config.api_hash).await?;
+    let peer = telegram::resolve_channel(client, &config.channel).await?;
+    info!("канал найден, начинаем синхронизацию");
+
+    if !cli.daemon {
+        telegram::sync_library(client, peer, paths).await?;
+        return Ok(());
+    }
+
+    let interval = Duration::from_secs(config.interval_sec);
+    info!(
+        "daemon-режим: интервал {} c (Ctrl-C для выхода)",
+        config.interval_sec
+    );
+    loop {
+        match telegram::sync_library(client, peer, paths).await {
+            Ok(stats) => info!(
+                "проход завершён: +{} новых, {} уже было, {} дубликатов, {} ошибок",
+                stats.added, stats.existing, stats.duplicates, stats.failed
+            ),
+            Err(err) => {
+                error!("ошибка синхронизации: {err:#}");
+                if !client.is_authorized().await.unwrap_or(false) {
+                    warn!("сессия не авторизована — потребуется повторный вход");
+                }
+            }
+        }
+        if telegram::wait_for_tick(interval).await {
+            info!("получен сигнал остановки, выходим");
+            break;
+        }
+    }
+    Ok(())
 }
