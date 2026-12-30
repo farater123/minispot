@@ -14,14 +14,6 @@ use minispot_importers::{
 
 use crate::app::App;
 
-/// Tabs of the "Импорт" screen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ImportTab {
-    Link,
-    #[allow(dead_code)]
-    Library,
-}
-
 /// Source selector on the "Импорт библиотеки" tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LibrarySource {
@@ -101,8 +93,6 @@ pub struct ImportJob {
 
 /// Persistent UI state of the import screens.
 pub struct ImportState {
-    #[allow(dead_code)]
-    pub tab: ImportTab,
     pub url_input: String,
     pub resolving: bool,
     pub resolve_error: Option<String>,
@@ -128,7 +118,6 @@ pub struct ImportState {
 impl Default for ImportState {
     fn default() -> Self {
         Self {
-            tab: ImportTab::Link,
             url_input: String::new(),
             resolving: false,
             resolve_error: None,

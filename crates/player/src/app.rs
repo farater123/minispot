@@ -222,7 +222,6 @@ pub struct App {
     pub dirty: bool,
     pub theme_dirty: bool,
     pub config: Config,
-    #[allow(dead_code)]
     pub config_path: PathBuf,
     pub config_dir: PathBuf,
     pub import: ImportState,
@@ -1025,7 +1024,7 @@ impl App {
     // ----- input handling ---------------------------------------------------
 
     fn handle_hotkeys(&mut self, ctx: &Context) {
-        if self.modal != Modal::None || self.search_focused {
+        if self.modal != Modal::None || self.search_focused || ctx.wants_keyboard_input() {
             return;
         }
         let mut toggle = false;

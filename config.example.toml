@@ -30,3 +30,54 @@ interval_sec = 900
 
 # Optional: rotate sync.log after this many bytes (default 5 MiB, 5 old files kept).
 # max_log_bytes = 5242880
+
+# ---------------------------------------------------------------------------
+# Extended sections (player + sync import + AI). All fields are optional.
+# ---------------------------------------------------------------------------
+
+[import]
+# Path to the yt-dlp executable; omit/empty to use "yt-dlp" from PATH.
+# yt_dlp = "/home/user/.local/bin/yt-dlp"
+# Path to ffmpeg; needed only to convert to mp3 (quality 128/192/320).
+# Without ffmpeg the best audio stream (m4a/webm/opus) is saved as is.
+# ffmpeg = "ffmpeg"
+# Audio quality: "best" | "128" | "192" | "320".
+quality = "best"
+# Optional Spotify Web API credentials (client credentials flow) for
+# open.spotify.com links. Audio is never downloaded from Spotify: tracks are
+# matched on YouTube via yt-dlp. Exportify CSV does not need these keys.
+# spotify_client_id = ""
+# spotify_client_secret = ""
+
+[ai]
+# OpenAI-compatible endpoint. Default provider: https://tooken.club
+base_url = "https://tooken.club/v1"
+# Put YOUR OWN key here (or add profiles in [[ai.keys]]). Never commit
+# config.toml with a real key and never hardcode keys in source files.
+api_key = "tc_live_REPLACE_WITH_YOUR_KEY"
+model = "deepseek-v4.1-flash-1214"
+temperature = 0.2
+# Tracks per categorisation request (clamped to 20..=50).
+batch_size = 30
+timeout_secs = 60
+max_retries = 3
+rate_limit_ms = 1000
+
+# Additional key profiles selectable in Настройки → ИИ. `status` is filled
+# automatically, e.g. "баланс закончился" when the provider reports an empty
+# balance (HTTP 402 / quota errors).
+# [[ai.keys]]
+# name = "Основной"
+# api_key = "tc_live_REPLACE_WITH_YOUR_KEY"
+# base_url = "https://tooken.club/v1"
+# model = "deepseek-v4.1-flash-1214"
+
+[ui]
+# Optional overrides of user_data.json (applied on player start).
+# theme = "dark"            # "dark" | "light" | "system"
+# accent = "#1DB954"
+# font_size = 1.0           # 0.8..=1.4
+# show_covers = true
+# track_end = "next"        # "next" | "stop"
+# crossfade = false
+# normalize_volume = false

@@ -400,7 +400,11 @@ impl App {
                     }
                     Err(failure) => {
                         self.record_ai_failure(&failure);
-                        self.ai.error = Some(failure.message.clone());
+                        self.ai.error = if failure.is_balance {
+                            None
+                        } else {
+                            Some(failure.message.clone())
+                        };
                         self.ai.status = None;
                         self.notice(failure.message, true);
                     }
