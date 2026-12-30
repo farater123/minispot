@@ -30,7 +30,8 @@ struct Finished {
 /// Texture cache for covers. Keys beginning with `big:` are for the
 /// now-playing view and are evicted when the active track changes.
 pub struct CoverStore {
-    tx: Sender<Job>,
+    /// Kept alive so the worker thread's job channel stays open.
+    _tx: Sender<Job>,
     rx: Receiver<Finished>,
     requested: HashSet<String>,
     textures: HashMap<String, Option<TextureHandle>>,
@@ -57,7 +58,7 @@ impl CoverStore {
             .spawn(move || worker(job_rx, done_tx));
 
         Self {
-            tx: job_tx,
+            _tx: job_tx,
             rx: done_rx,
             requested: HashSet::new(),
             textures: HashMap::new(),
@@ -72,7 +73,9 @@ impl CoverStore {
             match self.rx.try_recv() {
                 Ok(done) => {
                     let asset = match done.image {
-                        Ok(image) => Some(ctx.load_texture(&done.key, image, TextureOptions::LINEAR)),
+                        Ok(image) => {
+                            Some(ctx.load_texture(&done.key, image, TextureOptions::LINEAR))
+                        }
                         Err(err) => {
                             debug!("обложка {} не загружена: {err}", done.key);
                             None
@@ -92,6 +95,7 @@ impl CoverStore {
     }
 
     /// Return a loaded texture if present.
+    #[cfg(test)]
     pub fn get(&self, key: &str) -> Option<&TextureHandle> {
         self.textures.get(key).and_then(|t| t.as_ref())
     }
@@ -111,10 +115,14 @@ impl CoverStore {
         if !self.textures.contains_key(&key) && self.requested.insert(key.clone()) {
             match path {
                 Some(path) if path.is_file() => {
-                    let _ = self.tx.send(Job { key, path, size });
+                    let _ = self._tx.send(Job {
+                        key: key.clone(),
+                        path,
+                        size,
+                    });
                 }
                 _ => {
-                    self.textures.insert(key, None);
+                    self.textures.insert(key.clone(), None);
                 }
             }
         }
@@ -124,7 +132,15 @@ impl CoverStore {
             .unwrap_or(&self.default_texture)
     }
 
+    /// True while at least one requested texture has not been resolved yet.
+    pub fn has_pending(&self) -> bool {
+        self.requested
+            .iter()
+            .any(|key| !self.textures.contains_key(key))
+    }
+
     /// True while a texture for `key` has not been resolved yet.
+    #[cfg(test)]
     pub fn is_loading(&self, key: &str) -> bool {
         self.requested.contains(key) && !self.textures.contains_key(key)
     }
@@ -159,7 +175,14 @@ fn worker(rx: Receiver<Job>, tx: Sender<Finished>) {
 }
 
 fn decode_file(path: &PathBuf, size: u32) -> Result<ColorImage, String> {
-    let img = image::open(path).map_err(|err| err.to_string())?;
+    // Tags and downloads sometimes lie about the extension (PNG bytes saved
+    // as `.jpg`), so let the decoder sniff the actual format from content.
+    let reader = std::io::BufReader::new(std::fs::File::open(path).map_err(|err| err.to_string())?);
+    let img = image::ImageReader::new(reader)
+        .with_guessed_format()
+        .map_err(|err| err.to_string())?
+        .decode()
+        .map_err(|err| err.to_string())?;
     Ok(resize_to_color_image(img, size))
 }
 

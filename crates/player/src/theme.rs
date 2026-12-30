@@ -50,6 +50,7 @@ pub struct Palette {
     pub muted: Color32,
     pub accent: Color32,
     pub border: Color32,
+    pub track: Color32,
     pub danger: Color32,
     pub input_bg: Color32,
     pub on_accent: Color32,
@@ -57,7 +58,9 @@ pub struct Palette {
 
 impl Palette {
     pub fn new(mode: ThemeMode, accent: &str) -> Self {
-        let accent = parse_hex(accent).unwrap_or(Color32::from_rgb(0x1D, 0xB9, 0x54));
+        let accent = parse_hex(accent)
+            .or_else(|| parse_hex(DEFAULT_ACCENT))
+            .unwrap_or(Color32::from_rgb(0x1D, 0xB9, 0x54));
         match mode {
             ThemeMode::Dark => Self {
                 dark: true,
@@ -69,6 +72,7 @@ impl Palette {
                 muted: Color32::from_rgb(0xB3, 0xB3, 0xB3),
                 accent,
                 border: Color32::from_rgb(0x2C, 0x2C, 0x2C),
+                track: Color32::from_rgb(0x4D, 0x4D, 0x4D),
                 danger: Color32::from_rgb(0xEB, 0x57, 0x57),
                 input_bg: Color32::from_rgb(0x24, 0x24, 0x24),
                 on_accent: Color32::from_rgb(0x0B, 0x0B, 0x0B),
@@ -83,6 +87,7 @@ impl Palette {
                 muted: Color32::from_rgb(0x5E, 0x5E, 0x5E),
                 accent,
                 border: Color32::from_rgb(0xDC, 0xDC, 0xDC),
+                track: Color32::from_rgb(0xC4, 0xC4, 0xC4),
                 danger: Color32::from_rgb(0xC6, 0x28, 0x28),
                 input_bg: Color32::from_rgb(0xEF, 0xEF, 0xEF),
                 on_accent: Color32::from_rgb(0xFF, 0xFF, 0xFF),
@@ -167,13 +172,17 @@ pub fn install_fonts(ctx: &Context) {
 
     if let Some((_, bytes)) = load_first_existing(font_candidates(false)) {
         let name = "minispot-sans".to_string();
-        fonts.font_data.insert(name.clone(), FontData::from_owned(bytes));
+        fonts
+            .font_data
+            .insert(name.clone(), FontData::from_owned(bytes));
         proportional.push(name.clone());
         bold_chain.push(name);
     }
     if let Some((_, bytes)) = load_first_existing(font_candidates(true)) {
         let name = "minispot-sans-bold".to_string();
-        fonts.font_data.insert(name.clone(), FontData::from_owned(bytes));
+        fonts
+            .font_data
+            .insert(name.clone(), FontData::from_owned(bytes));
         bold_chain.insert(0, name);
     }
 
@@ -206,7 +215,7 @@ pub fn apply(ctx: &Context, palette: &Palette) {
     visuals.override_text_color = Some(palette.text);
     visuals.panel_fill = palette.bg;
     visuals.window_fill = palette.panel;
-    visuals.window_stroke = Stroke::new(1.0, palette.border);
+    visuals.window_stroke = Stroke::new(1.0_f32, palette.border);
     visuals.extreme_bg_color = palette.input_bg;
     visuals.faint_bg_color = palette.card;
     visuals.code_bg_color = palette.card;
@@ -214,7 +223,7 @@ pub fn apply(ctx: &Context, palette: &Palette) {
     visuals.warn_fg_color = Color32::from_rgb(0xF2, 0xC9, 0x4C);
     visuals.error_fg_color = palette.danger;
     visuals.selection.bg_fill = palette.accent_soft(70);
-    visuals.selection.stroke = Stroke::new(1.0, palette.accent);
+    visuals.selection.stroke = Stroke::new(1.0_f32, palette.accent);
     visuals.window_rounding = Rounding::same(12.0);
     visuals.menu_rounding = Rounding::same(8.0);
     visuals.popup_shadow = egui::epaint::Shadow {
@@ -228,35 +237,35 @@ pub fn apply(ctx: &Context, palette: &Palette) {
     let radius = Rounding::same(8.0);
     visuals.widgets.noninteractive.bg_fill = palette.panel;
     visuals.widgets.noninteractive.weak_bg_fill = palette.panel;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, palette.border);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, palette.text);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, palette.border);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, palette.text);
     visuals.widgets.noninteractive.rounding = radius;
 
     visuals.widgets.inactive.bg_fill = palette.hover;
     visuals.widgets.inactive.weak_bg_fill = palette.card;
     visuals.widgets.inactive.bg_stroke = Stroke::NONE;
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, palette.text);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, palette.text);
     visuals.widgets.inactive.rounding = radius;
     visuals.widgets.inactive.expansion = 0.0;
 
     visuals.widgets.hovered.bg_fill = palette.hover;
     visuals.widgets.hovered.weak_bg_fill = palette.hover;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, palette.accent_soft(140));
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.5, palette.text);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, palette.accent_soft(140));
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.5_f32, palette.text);
     visuals.widgets.hovered.rounding = radius;
     visuals.widgets.hovered.expansion = 0.0;
 
     visuals.widgets.active.bg_fill = palette.accent;
     visuals.widgets.active.weak_bg_fill = palette.accent;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, palette.accent);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.5, palette.on_accent);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, palette.accent);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, palette.on_accent);
     visuals.widgets.active.rounding = radius;
     visuals.widgets.active.expansion = 0.0;
 
     visuals.widgets.open.bg_fill = palette.hover;
     visuals.widgets.open.weak_bg_fill = palette.hover;
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0, palette.border);
-    visuals.widgets.open.fg_stroke = Stroke::new(1.0, palette.text);
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, palette.border);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, palette.text);
     visuals.widgets.open.rounding = radius;
 
     ctx.set_visuals(visuals);
@@ -271,7 +280,9 @@ pub fn apply(ctx: &Context, palette: &Palette) {
         style.text_styles.insert(TextStyle::Button, regular(14.0));
         style.text_styles.insert(TextStyle::Heading, bold(24.0));
         style.text_styles.insert(TextStyle::Small, regular(12.0));
-        style.text_styles.insert(TextStyle::Monospace, regular(13.0));
+        style
+            .text_styles
+            .insert(TextStyle::Monospace, regular(13.0));
     });
 }
 

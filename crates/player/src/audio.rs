@@ -6,13 +6,13 @@
 //! crashing, the engine switches to a wall-clock timer so the whole UI and all
 //! playback logic remain usable and testable.
 
-use std::fs::File;
-use std::io::BufReader;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use log::{info, warn};
-use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink};
+use rodio::{OutputStream, OutputStreamHandle, Sink};
+
+use crate::decoder::FileSource;
 
 /// High-level playback state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,13 +97,11 @@ impl AudioEngine {
         };
 
         if let Some(handle) = self.handle.clone() {
-            let file = File::open(path).map_err(|err| format!("не удалось открыть файл: {err}"))?;
-            let decoder = Decoder::new(BufReader::new(file))
-                .map_err(|err| format!("не удалось декодировать аудио: {err}"))?;
+            let source = FileSource::open(path)?;
             let sink =
                 Sink::try_new(&handle).map_err(|err| format!("не удалось создать поток: {err}"))?;
             sink.set_volume(self.volume);
-            sink.append(decoder);
+            sink.append(source);
             sink.pause();
             self.sink = Some(sink);
         } else {
@@ -339,7 +337,9 @@ mod tests {
     #[test]
     fn missing_file_and_empty_file_are_errors() {
         let mut engine = AudioEngine::without_device(0.8);
-        assert!(engine.load(Path::new("/definitely/missing.wav"), 1.0).is_err());
+        assert!(engine
+            .load(Path::new("/definitely/missing.wav"), 1.0)
+            .is_err());
         let dir = std::env::temp_dir().join(format!("minispot-audio-empty-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("mkdir");

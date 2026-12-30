@@ -6,26 +6,32 @@
 //! system media integration.
 
 use std::path::Path;
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::Duration;
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
 
 use log::{debug, info};
 use minispot_core::Track;
 use souvlaki::{
-    MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, PlatformConfig,
+    MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
 };
 
 pub struct Mpris {
     controls: Option<MediaControls>,
-    tx: Sender<MediaControlEvent>,
+    #[cfg(test)]
+    tx: std::sync::mpsc::Sender<MediaControlEvent>,
     rx: Receiver<MediaControlEvent>,
+    /// Last playback state sent to the OS (without progress).
     last_playback: Option<MediaPlayback>,
+    /// Last progress update sent to the OS, used for rate limiting.
+    last_progress: Option<(crate::audio::PlaybackState, Instant)>,
     last_volume: Option<f64>,
     last_cover: Option<String>,
 }
 
 impl Mpris {
-    pub fn new() -> Self {
+    /// `repaint` is woken whenever an OS media event arrives, so commands are
+    /// handled even while the UI is idle (paused and not repainting).
+    pub fn new(repaint: Option<eframe::egui::Context>) -> Self {
         let (tx, rx) = mpsc::channel();
         let config = PlatformConfig {
             display_name: "minispot",
@@ -37,6 +43,9 @@ impl Mpris {
                 let event_tx = tx.clone();
                 match controls.attach(move |event| {
                     let _ = event_tx.send(event);
+                    if let Some(ctx) = &repaint {
+                        ctx.request_repaint();
+                    }
                 }) {
                     Ok(()) => {
                         info!("системные медиа-контролы подключены (MPRIS/SMTC)");
@@ -55,9 +64,11 @@ impl Mpris {
         };
         Self {
             controls,
+            #[cfg(test)]
             tx,
             rx,
             last_playback: None,
+            last_progress: None,
             last_volume: None,
             last_cover: None,
         }
@@ -88,6 +99,8 @@ impl Mpris {
             debug!("MPRIS set_metadata: {err}");
         }
         self.last_cover = cover_url;
+        // A new track starts at position zero: force the next progress push.
+        self.last_progress = None;
     }
 
     pub fn set_playback(&mut self, playback: MediaPlayback) {
@@ -101,6 +114,55 @@ impl Mpris {
             debug!("MPRIS set_playback: {err}");
         } else {
             self.last_playback = Some(playback);
+            self.last_progress = None;
+        }
+    }
+
+    /// Publish the current playback state together with the playback
+    /// position. `MediaPlayback::progress` is the only way souvlaki lets an
+    /// MPRIS client read `Position`.
+    ///
+    /// Souvlaki's D-Bus loop processes at most one queued update per second,
+    /// so progress is refreshed every two seconds; flooding it would build a
+    /// backlog and make status changes lag behind the player.
+    pub fn set_progress(&mut self, state: crate::audio::PlaybackState, position: Duration) {
+        use crate::audio::PlaybackState;
+        if self.controls.is_none() || state == PlaybackState::Stopped {
+            return;
+        }
+        let due = match &self.last_progress {
+            Some((last_state, at)) => {
+                *last_state != state || at.elapsed() >= Duration::from_secs(2)
+            }
+            None => true,
+        };
+        if !due {
+            return;
+        }
+        let (playback, bare) = match state {
+            PlaybackState::Playing => (
+                MediaPlayback::Playing {
+                    progress: Some(MediaPosition(position)),
+                },
+                MediaPlayback::Playing { progress: None },
+            ),
+            PlaybackState::Paused => (
+                MediaPlayback::Paused {
+                    progress: Some(MediaPosition(position)),
+                },
+                MediaPlayback::Paused { progress: None },
+            ),
+            PlaybackState::Stopped => return,
+        };
+        let Some(controls) = &mut self.controls else {
+            return;
+        };
+        match controls.set_playback(playback) {
+            Ok(()) => {
+                self.last_playback = Some(bare);
+                self.last_progress = Some((state, Instant::now()));
+            }
+            Err(err) => debug!("MPRIS set_progress: {err}"),
         }
     }
 
@@ -124,7 +186,7 @@ impl Mpris {
 
 impl Default for Mpris {
     fn default() -> Self {
-        Self::new()
+        Self::new(None)
     }
 }
 
@@ -163,7 +225,7 @@ mod tests {
 
     #[test]
     fn unavailable_mpris_is_silent() {
-        let mut media = Mpris::new();
+        let mut media = Mpris::new(None);
         if !media.available() {
             media.set_playback(MediaPlayback::Stopped);
             media.set_volume(0.5);

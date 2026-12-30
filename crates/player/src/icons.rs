@@ -26,9 +26,6 @@ pub enum Icon {
     VolumeLow,
     VolumeMute,
     Queue,
-    ChevronDown,
-    ChevronUp,
-    ChevronLeft,
     Plus,
     Trash,
     Pencil,
@@ -40,8 +37,6 @@ pub enum Icon {
     Sun,
     Music,
     Grip,
-    More,
-    Clock,
     Expand,
     Collapse,
 }
@@ -105,12 +100,7 @@ pub fn paint(
         }
         Icon::Repeat | Icon::RepeatOne => {
             // Loop: top arrow to the right, bottom arrow to the left.
-            polyline(&[
-                (-0.55, -0.6),
-                (0.5, -0.6),
-                (0.82, -0.3),
-                (0.82, 0.05),
-            ]);
+            polyline(&[(-0.55, -0.6), (0.5, -0.6), (0.82, -0.3), (0.82, 0.05)]);
             polyline(&[(0.55, -0.6), (0.85, -0.9), (0.85, -0.3)]);
             polyline(&[(0.55, 0.6), (-0.5, 0.6), (-0.82, 0.3), (-0.82, -0.05)]);
             polyline(&[(-0.55, 0.6), (-0.85, 0.9), (-0.85, 0.3)]);
@@ -143,14 +133,14 @@ pub fn paint(
                     points,
                     closed: true,
                     fill: color,
-                    stroke: Stroke::NONE,
+                    stroke: Stroke::NONE.into(),
                 }
             } else {
                 PathShape {
                     points,
                     closed: true,
                     fill: Color32::TRANSPARENT,
-                    stroke,
+                    stroke: stroke.into(),
                 }
             };
             painter.add(Shape::Path(shape));
@@ -174,7 +164,7 @@ pub fn paint(
             line(-0.42, 0.0, 0.82, 0.0);
             line(-0.42, 0.5, 0.82, 0.5);
         }
-        Icon::History | Icon::Clock => {
+        Icon::History => {
             circle(0.0, 0.0, 0.82);
             polyline(&[(0.0, -0.5), (0.0, 0.05), (0.38, 0.28)]);
         }
@@ -212,15 +202,6 @@ pub fn paint(
             line(-0.82, 0.45, -0.1, 0.45);
             filled(&[(0.36, -0.2), (0.36, 0.62), (0.9, 0.21)]);
         }
-        Icon::ChevronDown => {
-            polyline(&[(-0.6, -0.3), (0.0, 0.32), (0.6, -0.3)]);
-        }
-        Icon::ChevronUp => {
-            polyline(&[(-0.6, 0.3), (0.0, -0.32), (0.6, 0.3)]);
-        }
-        Icon::ChevronLeft => {
-            polyline(&[(0.3, -0.6), (-0.32, 0.0), (0.3, 0.6)]);
-        }
         Icon::Plus => {
             line(-0.62, 0.0, 0.62, 0.0);
             line(0.0, -0.62, 0.0, 0.62);
@@ -228,17 +209,19 @@ pub fn paint(
         Icon::Trash => {
             line(-0.75, -0.5, 0.75, -0.5);
             polyline(&[(-0.25, -0.5), (-0.2, -0.75), (0.2, -0.75), (0.25, -0.5)]);
-            polyline(&[
-                (-0.55, -0.5),
-                (-0.45, 0.75),
-                (0.45, 0.75),
-                (0.55, -0.5),
-            ]);
+            polyline(&[(-0.55, -0.5), (-0.45, 0.75), (0.45, 0.75), (0.55, -0.5)]);
             line(-0.2, -0.2, -0.17, 0.48);
             line(0.2, -0.2, 0.17, 0.48);
         }
         Icon::Pencil => {
-            polyline(&[(-0.7, 0.7), (-0.55, 0.2), (0.4, -0.75), (0.75, -0.4), (-0.2, 0.55), (-0.7, 0.7)]);
+            polyline(&[
+                (-0.7, 0.7),
+                (-0.55, 0.2),
+                (0.4, -0.75),
+                (0.75, -0.4),
+                (-0.2, 0.55),
+                (-0.7, 0.7),
+            ]);
             line(0.15, -0.5, 0.5, -0.15);
         }
         Icon::Close => {
@@ -257,24 +240,23 @@ pub fn paint(
             polyline(&[(0.15, flip(0.35)), (0.42, flip(0.65)), (0.7, flip(0.35))]);
         }
         Icon::Moon => {
-            let mut points = Vec::new();
-            let steps = 20;
-            // Outer arc.
+            // Crescent outline: outer arc from top-right around the left to
+            // bottom-right, then back along the inner arc.
+            let steps = 22;
+            let mut points = Vec::with_capacity(2 * steps + 2);
+            let a0 = 0.9_f32;
+            let a1 = std::f32::consts::TAU - 0.9;
             for i in 0..=steps {
-                let t = -1.15 + (1.15 + 1.15) * i as f32 / steps as f32;
-                points.push(p(0.15 + 0.78 * (-t).cos() * 0.95, 0.78 * t.sin()));
+                let t = a0 + (a1 - a0) * i as f32 / steps as f32;
+                points.push((-0.1 + 0.85 * t.cos(), 0.85 * t.sin()));
             }
-            // Inner arc back.
+            let b0 = -1.39_f32;
+            let b1 = -(std::f32::consts::TAU - 1.39);
             for i in 0..=steps {
-                let t = 1.05 - (1.05 + 1.05) * i as f32 / steps as f32;
-                points.push(p(0.48 + 0.62 * (-t).cos() * 0.95, 0.62 * t.sin()));
+                let t = b0 + (b1 - b0) * i as f32 / steps as f32;
+                points.push((0.3 + 0.68 * t.cos(), 0.68 * t.sin()));
             }
-            painter.add(Shape::Path(PathShape {
-                points,
-                closed: true,
-                fill: color,
-                stroke: Stroke::NONE,
-            }));
+            polyline(&points);
         }
         Icon::Sun => {
             circle(0.0, 0.0, 0.4);
@@ -288,11 +270,6 @@ pub fn paint(
                 dot(-0.28, row, 0.11);
                 dot(0.28, row, 0.11);
             }
-        }
-        Icon::More => {
-            dot(-0.55, 0.0, 0.15);
-            dot(0.0, 0.0, 0.15);
-            dot(0.55, 0.0, 0.15);
         }
         Icon::Expand => {
             polyline(&[(-0.7, -0.1), (-0.7, -0.7), (-0.1, -0.7)]);
