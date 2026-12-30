@@ -361,11 +361,103 @@ pub fn spawn_download_ytdlp(data_dir: PathBuf, tx: Sender<AiEvent>, ctx: Context
                 let _ = std::fs::remove_file(&tmp);
                 format!("не удалось сохранить {}: {err}", target.display())
             })?;
-            Ok(target.display().to_string())
+            // YouTube needs a JavaScript runtime to solve nsig; without it
+            // yt-dlp falls back to clients whose URLs often return HTTP 403.
+            // Download Deno next to yt-dlp (best-effort: yt-dlp still works
+            // for many videos without it).
+            let deno_note = match download_deno(&bin_dir) {
+                Ok(()) => String::new(),
+                Err(err) => format!(" (Deno не загружен: {err})"),
+            };
+            Ok(format!("{}{deno_note}", target.display()))
         })();
         let _ = tx.send(AiEvent::YtDownloaded(result));
         ctx.request_repaint();
     });
+}
+
+/// Download the official Deno binary (JavaScript runtime for yt-dlp) into
+/// `bin_dir`. Only called from the explicit "Download yt-dlp" button.
+fn download_deno(bin_dir: &std::path::Path) -> Result<(), String> {
+    let target_name = if cfg!(target_os = "windows") {
+        "deno.exe"
+    } else {
+        "deno"
+    };
+    let target = bin_dir.join(target_name);
+    if target.is_file() {
+        return Ok(());
+    }
+    let asset = if cfg!(target_os = "windows") {
+        "deno-x86_64-pc-windows-msvc.zip"
+    } else if cfg!(target_os = "macos") {
+        if cfg!(target_arch = "aarch64") {
+            "deno-aarch64-apple-darwin.zip"
+        } else {
+            "deno-x86_64-apple-darwin.zip"
+        }
+    } else if cfg!(target_arch = "aarch64") {
+        "deno-aarch64-unknown-linux-gnu.zip"
+    } else {
+        "deno-x86_64-unknown-linux-gnu.zip"
+    };
+    let url = format!("https://github.com/denoland/deno/releases/latest/download/{asset}");
+    let client = minispot_core::http::blocking_client(std::time::Duration::from_secs(300))?;
+    let mut response = client
+        .get(&url)
+        .send()
+        .map_err(|err| format!("не удалось скачать Deno: {err}"))?;
+    if !response.status().is_success() {
+        return Err(format!("GitHub вернул HTTP {}", response.status().as_u16()));
+    }
+    let tmp_zip = bin_dir.join("deno.download.zip");
+    let mut file = std::fs::File::create(&tmp_zip)
+        .map_err(|err| format!("не удалось создать {}: {err}", tmp_zip.display()))?;
+    std::io::copy(&mut response, &mut file)
+        .map_err(|err| format!("ошибка загрузки Deno: {err}"))?;
+    drop(file);
+    let archive = std::fs::File::open(&tmp_zip)
+        .map_err(|err| format!("не удалось открыть архив Deno: {err}"))?;
+    let mut zip =
+        zip::ZipArchive::new(archive).map_err(|err| format!("архив Deno повреждён: {err}"))?;
+    let mut extracted = None;
+    for index in 0..zip.len() {
+        let mut entry = zip
+            .by_index(index)
+            .map_err(|err| format!("ошибка чтения архива Deno: {err}"))?;
+        let name = entry.name().to_string();
+        let base = name.rsplit('/').next().unwrap_or(&name);
+        if base == target_name {
+            let tmp_bin = bin_dir.join(format!("{target_name}.download"));
+            let mut out = std::fs::File::create(&tmp_bin)
+                .map_err(|err| format!("не удалось создать {}: {err}", tmp_bin.display()))?;
+            std::io::copy(&mut entry, &mut out)
+                .map_err(|err| format!("ошибка распаковки Deno: {err}"))?;
+            drop(out);
+            extracted = Some(tmp_bin);
+            break;
+        }
+    }
+    let _ = std::fs::remove_file(&tmp_zip);
+    let tmp_bin = extracted.ok_or_else(|| "в архиве Deno не найден бинарник".to_string())?;
+    let size = std::fs::metadata(&tmp_bin).map(|m| m.len()).unwrap_or(0);
+    if size < 10 * 1024 * 1024 {
+        let _ = std::fs::remove_file(&tmp_bin);
+        return Err("скачанный файл Deno подозрительно мал".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp_bin, std::fs::Permissions::from_mode(0o755));
+    }
+    if target.exists() {
+        let _ = std::fs::remove_file(&target);
+    }
+    std::fs::rename(&tmp_bin, &target).map_err(|err| {
+        let _ = std::fs::remove_file(&tmp_bin);
+        format!("не удалось сохранить {}: {err}", target.display())
+    })?;
+    Ok(())
 }
 
 /// Spawn `yt-dlp -U`.

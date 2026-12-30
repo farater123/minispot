@@ -92,6 +92,29 @@ fn friendly_spawn_error(program: &str, err: &std::io::Error) -> anyhow::Error {
     }
 }
 
+/// Build a `Command` for yt-dlp with the directory containing the yt-dlp
+/// binary prepended to `PATH`.
+///
+/// The app can download `deno` next to `yt-dlp` (user data `bin/`), and yt-dlp
+/// only discovers a JS runtime (needed to solve YouTube's `nsig` challenge)
+/// through `PATH` or an explicit `--js-runtimes` flag. Prepending the binary's
+/// own directory makes the sibling runtime discoverable even when the app was
+/// started from a desktop shortcut with a minimal `PATH`.
+fn ytdlp_command(program: &str) -> Command {
+    let mut command = Command::new(program);
+    if let Some(parent) = Path::new(program)
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        let current = std::env::var_os("PATH").unwrap_or_default();
+        let paths = std::iter::once(parent.to_path_buf()).chain(std::env::split_paths(&current));
+        if let Ok(joined) = std::env::join_paths(paths) {
+            command.env("PATH", joined);
+        }
+    }
+    command
+}
+
 /// Wrapper around the `yt-dlp` executable.
 #[derive(Debug, Clone)]
 pub struct YtDlp {
@@ -135,7 +158,7 @@ impl YtDlp {
     /// number of concurrent yt-dlp processes to two.
     fn run_with_timeout(&self, args: &[String], timeout: Duration) -> Result<std::process::Output> {
         let _permit = GatePermit::acquire();
-        let mut child = Command::new(&self.program)
+        let mut child = ytdlp_command(&self.program)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -459,7 +482,7 @@ impl YtDlp {
         args.push("--".into());
         args.push(input.to_string());
 
-        let mut child = Command::new(&self.program)
+        let mut child = ytdlp_command(&self.program)
             .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

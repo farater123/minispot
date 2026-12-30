@@ -10,6 +10,7 @@ name = "player"
 path = "src/main.rs"
 
 [dependencies]
+zip = { version = "2", default-features = false, features = ["deflate"] }
 minispot-core = { path = "../core" }
 minispot-importers = { path = "../importers" }
 lofty = "0.26"
