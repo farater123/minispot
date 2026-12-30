@@ -6,7 +6,11 @@
 
 #![forbid(unsafe_code)]
 
+mod categories;
+pub mod config;
 mod error;
+pub mod http;
+pub mod import;
 mod library;
 mod playlist;
 mod queue;
@@ -15,7 +19,13 @@ mod storage;
 mod track;
 mod user_data;
 
+pub use categories::{category_kind, CategoriesStore, Category, CategoryGroup};
+pub use config::{
+    AiConfig, AiKey, AudioQuality, Config, ImportConfig, Paths, TrackEndBehavior, UiConfig,
+    DEFAULT_AI_BASE_URL, DEFAULT_AI_MODEL,
+};
 pub use error::CoreError;
+pub use import::{Manifest, ManifestEntry};
 pub use library::{Index, Library};
 pub use playlist::Playlist;
 pub use queue::{PlayQueue, QueueChange, RepeatMode};

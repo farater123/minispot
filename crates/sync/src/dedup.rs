@@ -273,6 +273,9 @@ mod tests {
                 cover_path: None,
                 added_at: 0,
                 tg_msg_id: 1,
+                source: None,
+                source_url: None,
+                content_hash: None,
             },
             Track {
                 id: "b".into(),
@@ -284,6 +287,9 @@ mod tests {
                 cover_path: None,
                 added_at: 0,
                 tg_msg_id: 2,
+                source: None,
+                source_url: None,
+                content_hash: None,
             },
             Track {
                 id: "missing".into(),
@@ -295,6 +301,9 @@ mod tests {
                 cover_path: None,
                 added_at: 0,
                 tg_msg_id: 3,
+                source: None,
+                source_url: None,
+                content_hash: None,
             },
         ]);
         let mut state = SyncState::default();

@@ -71,6 +71,63 @@ impl Index {
         self.find_by_msg_id(tg_msg_id).is_some()
     }
 
+    pub fn find_by_source_url(&self, source_url: &str) -> Option<&Track> {
+        let url = source_url.trim();
+        if url.is_empty() {
+            return None;
+        }
+        self.0.iter().find(|track| {
+            track
+                .source_url
+                .as_deref()
+                .is_some_and(|existing| existing.trim() == url)
+        })
+    }
+
+    pub fn find_by_hash(&self, hash: &str) -> Option<&Track> {
+        let hash = hash.trim();
+        if hash.is_empty() {
+            return None;
+        }
+        self.0
+            .iter()
+            .find(|track| track.content_hash.as_deref() == Some(hash))
+    }
+
+    /// Find an existing track that represents the same recording: by id,
+    /// Telegram message id, source URL or content hash.
+    pub fn find_duplicate(&self, track: &Track) -> Option<&Track> {
+        if let Some(found) = self.find(&track.id) {
+            return Some(found);
+        }
+        if track.tg_msg_id != 0 {
+            if let Some(found) = self.find_by_msg_id(track.tg_msg_id) {
+                return Some(found);
+            }
+        }
+        if let Some(url) = track.source_url.as_deref() {
+            if let Some(found) = self.find_by_source_url(url) {
+                return Some(found);
+            }
+        }
+        if let Some(hash) = track.content_hash.as_deref() {
+            if let Some(found) = self.find_by_hash(hash) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// Insert a track unless an equivalent recording already exists. Returns
+    /// `true` when the track was added.
+    pub fn insert_dedup(&mut self, track: Track) -> bool {
+        if self.find_duplicate(&track).is_some() {
+            return false;
+        }
+        self.0.push(track);
+        true
+    }
+
     /// Insert a track, replacing an existing entry with the same `id` or the
     /// same Telegram message id. Returns `true` if an existing entry was
     /// replaced and `false` if the track was appended.
@@ -252,11 +309,53 @@ mod tests {
             cover_path: None,
             added_at: 0,
             tg_msg_id: 2,
+            source: None,
+            source_url: None,
+            content_hash: None,
         };
         assert!(index.upsert(duplicate_msg));
         assert_eq!(index.len(), 2);
         assert!(index.find("different-id").is_some());
         assert!(index.find("tg_2").is_none());
+    }
+
+    #[test]
+    fn deduplicates_by_source_url_and_hash() {
+        let mut index = Index::default();
+        let mut track = Track {
+            id: "yt_1".into(),
+            title: "Song".into(),
+            artist: "Artist".into(),
+            album: None,
+            duration: 100,
+            path: "audio/yt_1.m4a".into(),
+            cover_path: None,
+            added_at: 1,
+            tg_msg_id: 0,
+            source: Some("youtube".into()),
+            source_url: Some("https://youtu.be/abc".into()),
+            content_hash: Some("hash-a".into()),
+        };
+        assert!(index.insert_dedup(track.clone()));
+        assert!(!index.insert_dedup(track.clone()));
+
+        let mut same_url = track.clone();
+        same_url.id = "yt_2".into();
+        same_url.content_hash = Some("hash-b".into());
+        assert!(!index.insert_dedup(same_url));
+
+        let mut same_hash = track.clone();
+        same_hash.id = "yt_3".into();
+        same_hash.source_url = Some("https://youtu.be/other".into());
+        assert!(!index.insert_dedup(same_hash));
+
+        track.id = "yt_4".into();
+        track.source_url = Some("https://youtu.be/new".into());
+        track.content_hash = Some("hash-c".into());
+        assert!(index.insert_dedup(track));
+        assert_eq!(index.len(), 2);
+        assert!(index.find_by_hash("hash-c").is_some());
+        assert!(index.find_by_source_url("https://youtu.be/new").is_some());
     }
 
     #[test]

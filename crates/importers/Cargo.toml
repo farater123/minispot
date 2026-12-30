@@ -1,0 +1,16 @@
+[package]
+name = "minispot-importers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hex = "0.4"
+lofty = "0.26"
+minispot-core = { path = "../core" }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls-no-provider"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"

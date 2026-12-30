@@ -1151,6 +1151,9 @@ mod tests {
             cover_path: None,
             added_at,
             tg_msg_id: 0,
+            source: None,
+            source_url: None,
+            content_hash: None,
         }
     }
 

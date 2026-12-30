@@ -25,6 +25,15 @@ pub struct Track {
     /// Telegram message id this track was downloaded from.
     #[serde(default)]
     pub tg_msg_id: i64,
+    /// Where the track came from: `telegram`, `youtube`, `spotify`, etc.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// Canonical URL of the source page (used for deduplication).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_url: Option<String>,
+    /// SHA-256 of the audio file (used for deduplication).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_hash: Option<String>,
 }
 
 impl Track {
@@ -94,6 +103,9 @@ mod tests {
             cover_path: None,
             added_at: 0,
             tg_msg_id: 1,
+            source: None,
+            source_url: None,
+            content_hash: None,
         };
         assert_eq!(track.display_title(), "Без названия");
         assert_eq!(track.display_artist(), "Неизвестный исполнитель");

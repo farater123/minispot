@@ -67,7 +67,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
 
     let config_path = &cli.config;
-    let mut config = Config::load(config_path)?;
+    let mut config = Config::load(config_path).map_err(anyhow::Error::msg)?;
     if let Some(channel) = &cli.channel {
         config.channel = channel.clone();
     }
@@ -77,7 +77,7 @@ fn main() -> Result<()> {
         }
         config.scan_limit = Some(limit);
     }
-    config.validate()?;
+    config.validate().map_err(anyhow::Error::msg)?;
 
     let config_dir = config_path
         .parent()

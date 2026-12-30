@@ -431,6 +431,9 @@ pub async fn sync_library(client: &Client, peer: PeerRef, paths: &Paths) -> Resu
             cover_path,
             added_at: unix_now(),
             tg_msg_id: msg_id,
+            source: None,
+            source_url: None,
+            content_hash: None,
         };
         index.upsert(track);
         state.record_hash(&hash, &id);

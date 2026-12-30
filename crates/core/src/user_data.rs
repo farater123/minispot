@@ -14,6 +14,8 @@ pub enum ThemeMode {
     #[default]
     Dark,
     Light,
+    /// Follow the operating system (falls back to dark when unknown).
+    System,
 }
 
 /// Field used to sort track lists.
