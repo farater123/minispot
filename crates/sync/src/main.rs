@@ -7,6 +7,7 @@
 
 mod config;
 mod dedup;
+mod import;
 mod logging;
 mod metadata;
 mod session;
@@ -17,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
-use clap::{Parser, ValueHint};
+use clap::{Parser, Subcommand, ValueHint};
 use tracing::{error, info, warn};
 
 use crate::config::{Config, Paths};
@@ -31,8 +32,12 @@ use crate::session::FileSession;
 )]
 struct Cli {
     /// Путь к config.toml
-    #[arg(long, value_name = "FILE", value_hint = ValueHint::FilePath, default_value = "config.toml")]
+    #[arg(long, global = true, value_name = "FILE", value_hint = ValueHint::FilePath, default_value = "config.toml")]
     config: PathBuf,
+
+    /// Подкоманда (например, `import` для переноса библиотеки)
+    #[command(subcommand)]
+    command: Option<Command>,
 
     /// Синхронизировать один раз и выйти (режим по умолчанию)
     #[arg(long, conflicts_with = "daemon")]
@@ -63,10 +68,19 @@ struct Cli {
     limit: Option<usize>,
 }
 
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Перенести библиотеку из другого сервиса (manifest.json, Exportify CSV или ссылка)
+    Import(import::ImportArgs),
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
     let config_path = &cli.config;
+    if let Some(Command::Import(args)) = &cli.command {
+        return import::run(config_path, args);
+    }
     let mut config = Config::load(config_path).map_err(anyhow::Error::msg)?;
     if let Some(channel) = &cli.channel {
         config.channel = channel.clone();

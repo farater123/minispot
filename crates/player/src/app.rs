@@ -1,19 +1,24 @@
 //! Application state, playback logic, persistence and hotkeys.
 
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Context, Key, Modifiers};
 use log::{info, warn};
 use minispot_core::{
-    track_match_score, unix_now, Index, Library, PlayQueue, QueueChange, RepeatMode, SortKey,
-    ThemeMode, Track, UserData,
+    track_match_score, unix_now, CategoriesStore, Config, Index, Library, PlayQueue, QueueChange,
+    RepeatMode, SortKey, ThemeMode, Track, TrackEndBehavior, UserData,
 };
 use souvlaki::{MediaControlEvent, MediaPlayback, MediaPosition, SeekDirection};
 
+use crate::ai_state::{AiEvent, AiState};
 use crate::audio::{AudioEngine, PlaybackState};
+use crate::audio_fx;
 use crate::covers::CoverStore;
+use crate::imports::{ImportEvent, ImportState};
 use crate::mpris::Mpris;
+use crate::settings::SettingsDraft;
 use crate::theme::{self, Palette};
 
 const SAVE_INTERVAL: Duration = Duration::from_secs(5);
@@ -27,6 +32,11 @@ pub enum View {
     Favorites,
     History,
     Playlist(String),
+    Import,
+    ImportLibrary,
+    Categories,
+    AiSearch,
+    Settings,
 }
 
 impl View {
@@ -36,6 +46,11 @@ impl View {
             View::Favorites => "favorites".to_string(),
             View::History => "history".to_string(),
             View::Playlist(id) => format!("playlist:{id}"),
+            View::Import => "import".to_string(),
+            View::ImportLibrary => "import_library".to_string(),
+            View::Categories => "categories".to_string(),
+            View::AiSearch => "ai_search".to_string(),
+            View::Settings => "settings".to_string(),
         }
     }
 
@@ -43,6 +58,11 @@ impl View {
         match value {
             "favorites" => View::Favorites,
             "history" => View::History,
+            "import" => View::Import,
+            "import_library" => View::ImportLibrary,
+            "categories" => View::Categories,
+            "ai_search" => View::AiSearch,
+            "settings" => View::Settings,
             other => {
                 if let Some(id) = other.strip_prefix("playlist:") {
                     if user.playlist(id).is_some() {
@@ -201,13 +221,41 @@ pub struct App {
     pub notice: Option<Notice>,
     pub dirty: bool,
     pub theme_dirty: bool,
+    pub config: Config,
+    #[allow(dead_code)]
+    pub config_path: PathBuf,
+    pub config_dir: PathBuf,
+    pub import: ImportState,
+    pub import_tx: Sender<ImportEvent>,
+    pub import_rx: Receiver<ImportEvent>,
+    pub ctx: Context,
+    pub categories: CategoriesStore,
+    pub categories_path: PathBuf,
+    pub ai: AiState,
+    pub ai_tx: Sender<AiEvent>,
+    pub ai_rx: Receiver<AiEvent>,
+    pub settings: SettingsDraft,
+    /// ReplayGain gain factor of the loaded track (1.0 = no tag).
+    pub normalization: f32,
     last_save: Instant,
 }
 
+/// `Some(true)` when the operating system prefers a dark theme.
+pub fn system_dark(ctx: &Context) -> Option<bool> {
+    ctx.system_theme().map(|theme| theme == egui::Theme::Dark)
+}
+
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, library_dir: PathBuf, data_dir: PathBuf) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        library_dir: PathBuf,
+        data_dir: PathBuf,
+        config_path: PathBuf,
+        config_dir: PathBuf,
+    ) -> Self {
         let ctx = &cc.egui_ctx;
         theme::install_fonts(ctx);
+        let config = Config::load_or_default(&config_path).unwrap_or_default();
 
         let mut startup_notice: Option<(String, bool)> = None;
 
@@ -236,6 +284,32 @@ impl App {
                 UserData::default()
             }
         };
+        // `[ui]` in config.toml overrides the profile when present.
+        if let Some(theme_mode) = config.ui.theme {
+            user.theme = theme_mode;
+        }
+        if let Some(accent) = config.ui.accent.as_deref() {
+            if theme::parse_hex(accent).is_some() {
+                user.accent = accent.to_string();
+            }
+        }
+        if let Some(scale) = config.ui.font_size {
+            if scale.is_finite() {
+                user.font_scale = scale.clamp(0.8, 1.4);
+            }
+        }
+        if let Some(show) = config.ui.show_covers {
+            user.show_covers = show;
+        }
+        if let Some(behavior) = config.ui.track_end {
+            user.track_end = behavior;
+        }
+        if let Some(enabled) = config.ui.crossfade {
+            user.crossfade = enabled;
+        }
+        if let Some(enabled) = config.ui.normalize_volume {
+            user.normalize_volume = enabled;
+        }
         let removed = user.prune_missing(|id| library.track(id).is_some());
         if removed > 0 {
             info!("очищено {removed} ссылок на отсутствующие в библиотеке треки");
@@ -268,9 +342,11 @@ impl App {
         }
         let mut loaded_for = None;
         let mut position = 0.0;
+        let mut normalization = 1.0;
         if let Some(last) = user.last_track_id.as_deref() {
             if let Some(track) = library.track(last) {
                 let path = library.audio_path(track);
+                normalization = audio_fx::replay_gain_factor(&path);
                 match engine.load(&path, track.duration as f64) {
                     Ok(()) => {
                         engine.pause_at(user.last_position_secs);
@@ -294,8 +370,9 @@ impl App {
         }
         let current_id = queue.current().map(str::to_string);
 
-        let palette = Palette::new(user.theme, &user.accent);
+        let palette = Palette::new_with_system(user.theme, &user.accent, system_dark(ctx));
         theme::apply(ctx, &palette);
+        ctx.set_zoom_factor(user.font_scale);
 
         let covers = CoverStore::new(ctx, DEFAULT_COVER_PNG);
         let mut mpris = Mpris::new(Some(ctx.clone()));
@@ -317,6 +394,11 @@ impl App {
         } else {
             0.8
         };
+        let (import_tx, import_rx) = mpsc::channel();
+        let (ai_tx, ai_rx) = mpsc::channel();
+        let categories_path = library_dir.join("categories.json");
+        let categories = CategoriesStore::load(&categories_path).unwrap_or_default();
+        let settings = SettingsDraft::from_config(&config, &user);
 
         Self {
             library,
@@ -346,6 +428,20 @@ impl App {
             }),
             dirty: removed > 0,
             theme_dirty: false,
+            config,
+            config_path,
+            config_dir,
+            import: ImportState::default(),
+            import_tx,
+            import_rx,
+            ctx: ctx.clone(),
+            categories,
+            categories_path,
+            ai: AiState::default(),
+            ai_tx,
+            ai_rx,
+            settings,
+            normalization,
             last_save: Instant::now(),
         }
     }
@@ -411,6 +507,11 @@ impl App {
             View::Favorites => self.favorite_tracks(),
             View::History => self.history_tracks(),
             View::Playlist(id) => self.playlist_tracks(id),
+            View::Import
+            | View::ImportLibrary
+            | View::Categories
+            | View::AiSearch
+            | View::Settings => Vec::new(),
         };
         tracks.into_iter().map(|t| t.id.clone()).collect()
     }
@@ -516,6 +617,7 @@ impl App {
             return;
         };
         let path = self.library.audio_path(&track);
+        self.normalization = audio_fx::replay_gain_factor(&path);
         if let Err(err) = self.engine.load(&path, track.duration as f64) {
             warn!("не удалось загрузить {}: {err}", path.display());
             if attempts_left > 0 {
@@ -612,6 +714,10 @@ impl App {
     }
 
     fn handle_track_finished(&mut self) {
+        if self.user.track_end == TrackEndBehavior::Stop {
+            self.stop_playback();
+            return;
+        }
         match self.queue.next(true) {
             QueueChange::Play(_) => self.play_current(self.queue.len().max(1)),
             QueueChange::Stop => self.stop_playback(),
@@ -805,9 +911,10 @@ impl App {
             Action::ToggleQueue => self.show_queue = !self.show_queue,
             Action::ToggleFullscreen => self.now_playing_full = !self.now_playing_full,
             Action::ToggleTheme => {
-                self.user.theme = match self.user.theme {
-                    ThemeMode::Dark => ThemeMode::Light,
-                    ThemeMode::Light => ThemeMode::Dark,
+                self.user.theme = if self.palette.dark {
+                    ThemeMode::Light
+                } else {
+                    ThemeMode::Dark
                 };
                 self.theme_dirty = true;
                 self.dirty = true;
@@ -1051,12 +1158,16 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         if self.theme_dirty {
-            self.palette = Palette::new(self.user.theme, &self.user.accent);
+            self.palette =
+                Palette::new_with_system(self.user.theme, &self.user.accent, system_dark(ctx));
             theme::apply(ctx, &self.palette);
+            ctx.set_zoom_factor(self.user.font_scale);
             self.theme_dirty = false;
         }
 
         self.covers.poll(ctx);
+        self.poll_import_events();
+        self.poll_ai_events();
 
         // Advance playback position and detect the end of a track.
         if self.engine.is_playing() {
@@ -1069,6 +1180,28 @@ impl eframe::App for App {
             }
         } else if let Some(preview) = self.seek_preview {
             self.position = preview;
+        }
+
+        // Optional ReplayGain normalisation and short fade in/out.
+        if self.engine.state() != PlaybackState::Stopped {
+            let norm = if self.user.normalize_volume {
+                self.normalization
+            } else {
+                1.0
+            };
+            let duration = self
+                .current_track()
+                .map(|t| t.duration as f64)
+                .filter(|d| *d > 0.0)
+                .unwrap_or_else(|| self.engine.duration());
+            let volume = audio_fx::effective_volume(
+                self.user.volume,
+                norm,
+                self.position,
+                duration,
+                self.user.crossfade,
+            );
+            self.engine.set_volume(volume);
         }
 
         // Keep only the big cover of the currently displayed track.
@@ -1089,7 +1222,14 @@ impl eframe::App for App {
             crate::ui::player_bar::show(self, ctx, &mut actions);
             crate::ui::sidebar::show(self, ctx, &mut actions);
             crate::ui::queue::show(self, ctx, &mut actions);
-            crate::ui::library::show(self, ctx, &mut actions);
+            match self.view {
+                View::Import => crate::ui::import::show(self, ctx, &mut actions),
+                View::ImportLibrary => crate::ui::import::show_library(self, ctx, &mut actions),
+                View::Categories => crate::ui::categories::show(self, ctx, &mut actions),
+                View::AiSearch => crate::ui::ai_search::show(self, ctx, &mut actions),
+                View::Settings => crate::ui::settings::show(self, ctx, &mut actions),
+                _ => crate::ui::library::show(self, ctx, &mut actions),
+            }
         }
         crate::ui::modals::show(self, ctx, &mut actions);
         crate::ui::notice_bar::show(self, ctx);
@@ -1119,7 +1259,14 @@ impl eframe::App for App {
         // keeps CPU usage at ~0% when paused with no UI interactions.
         if self.engine.is_playing() {
             ctx.request_repaint_after(Duration::from_millis(100));
-        } else if self.covers.has_pending() {
+        } else if self.covers.has_pending()
+            || self.import.resolving
+            || self.import.lib_resolving
+            || self.import.queue_running
+            || self.ai.busy
+            || self.ai.searching
+            || self.ai.web_loading
+        {
             ctx.request_repaint_after(Duration::from_millis(80));
         } else if self.dirty {
             // Wake up once the autosave deadline is reached even if the user

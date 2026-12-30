@@ -21,6 +21,12 @@ struct DragTrack {
 pub fn show(app: &mut App, ctx: &Context, actions: &mut Vec<Action>) {
     let palette = app.palette;
     let view = app.view.clone();
+    if !matches!(
+        view,
+        View::Library | View::Favorites | View::History | View::Playlist(_)
+    ) {
+        return;
+    }
     eframe::egui::CentralPanel::default()
         .frame(Frame::none().fill(palette.bg).inner_margin(Margin {
             left: 24.0,
@@ -256,6 +262,7 @@ pub fn show(app: &mut App, ctx: &Context, actions: &mut Vec<Action>) {
                 View::Favorites => "list-favorites".to_string(),
                 View::History => "list-history".to_string(),
                 View::Playlist(id) => format!("list-playlist-{id}"),
+                _ => "list".to_string(),
             };
             ScrollArea::vertical()
                 .id_salt(list_key)
@@ -323,6 +330,7 @@ fn header_texts(app: &App, view: &View) -> (String, String, usize) {
             };
             (name, subtitle, total)
         }
+        _ => (String::new(), String::new(), 0),
     }
 }
 
@@ -474,8 +482,14 @@ impl ListCtx<'_> {
         };
         let index_rect = Rect::from_min_size(pos2(x, rect.top()), vec2(26.0, height));
         x += 28.0;
-        let cover_rect = Rect::from_center_size(pos2(x + 21.0, rect.center().y), vec2(42.0, 42.0));
-        x += 42.0 + 12.0;
+        let show_covers = app.user.show_covers;
+        let cover_rect = if show_covers {
+            let r = Rect::from_center_size(pos2(x + 21.0, rect.center().y), vec2(42.0, 42.0));
+            x += 42.0 + 12.0;
+            r
+        } else {
+            Rect::from_min_size(pos2(x, rect.center().y), vec2(0.0, 0.0))
+        };
         let actions_w = 3.0 * 30.0 + 6.0;
         let actions_x = rect.right() - 6.0 - actions_w;
         let duration_rect =
@@ -516,9 +530,11 @@ impl ListCtx<'_> {
         }
 
         // Cover art (small thumbnail from worker thread).
-        let cover_key = format!("s:{}", row.id);
-        let tex = app.covers.thumb(cover_key, row.cover_path.clone());
-        ui::rounded_image(ui, cover_rect, tex, 6.0);
+        if show_covers {
+            let cover_key = format!("s:{}", row.id);
+            let tex = app.covers.thumb(cover_key, row.cover_path.clone());
+            ui::rounded_image(ui, cover_rect, tex, 6.0);
+        }
 
         let painter = ui.painter_at(rect);
         ui::text_left(
@@ -557,34 +573,36 @@ impl ListCtx<'_> {
         );
 
         // Hover overlay on the cover: play/pause.
-        let cover_response = ui
-            .interact(cover_rect, row_id.with("cover"), Sense::click())
-            .on_hover_cursor(CursorIcon::PointingHand);
-        if hovered || cover_response.hovered() {
-            let c = cover_rect.center();
-            ui.painter_at(cover_rect).circle_filled(
-                c,
-                15.0,
-                eframe::egui::Color32::from_black_alpha(150),
-            );
-            icons::paint(
-                &ui.painter_at(cover_rect),
-                c,
-                14.0,
-                if is_current && self.playing {
-                    Icon::Pause
+        if show_covers {
+            let cover_response = ui
+                .interact(cover_rect, row_id.with("cover"), Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            if hovered || cover_response.hovered() {
+                let c = cover_rect.center();
+                ui.painter_at(cover_rect).circle_filled(
+                    c,
+                    15.0,
+                    eframe::egui::Color32::from_black_alpha(150),
+                );
+                icons::paint(
+                    &ui.painter_at(cover_rect),
+                    c,
+                    14.0,
+                    if is_current && self.playing {
+                        Icon::Pause
+                    } else {
+                        Icon::Play
+                    },
+                    eframe::egui::Color32::WHITE,
+                    2.0,
+                );
+            }
+            if cover_response.clicked() {
+                if is_current {
+                    self.actions.push(Action::TogglePlay);
                 } else {
-                    Icon::Play
-                },
-                eframe::egui::Color32::WHITE,
-                2.0,
-            );
-        }
-        if cover_response.clicked() {
-            if is_current {
-                self.actions.push(Action::TogglePlay);
-            } else {
-                self.play_from(index);
+                    self.play_from(index);
+                }
             }
         }
 
@@ -836,6 +854,7 @@ fn empty_state(
                     vec!["Добавьте треки из библиотеки, чтобы начать слушать"],
                     true,
                 ),
+                _ => (Icon::Library, "", vec![], false),
             }
         };
 

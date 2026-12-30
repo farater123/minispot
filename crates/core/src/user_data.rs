@@ -3,6 +3,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::TrackEndBehavior;
 use crate::playlist::Playlist;
 use crate::queue::RepeatMode;
 use crate::{storage, CoreError, HISTORY_LIMIT};
@@ -65,6 +66,25 @@ pub struct UserData {
     pub queue: Vec<String>,
     pub sort: SortKey,
     pub sort_desc: bool,
+    /// Interface scale (0.8..=1.4); 1.0 = normal.
+    #[serde(default = "default_font_scale")]
+    pub font_scale: f32,
+    #[serde(default = "default_true")]
+    pub show_covers: bool,
+    #[serde(default)]
+    pub track_end: TrackEndBehavior,
+    #[serde(default)]
+    pub crossfade: bool,
+    #[serde(default)]
+    pub normalize_volume: bool,
+}
+
+fn default_font_scale() -> f32 {
+    1.0
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for UserData {
@@ -85,6 +105,11 @@ impl Default for UserData {
             queue: Vec::new(),
             sort: SortKey::Title,
             sort_desc: false,
+            font_scale: 1.0,
+            show_covers: true,
+            track_end: TrackEndBehavior::Next,
+            crossfade: false,
+            normalize_volume: false,
         }
     }
 }
@@ -117,6 +142,10 @@ impl UserData {
         if self.accent.len() != 7 || !self.accent.starts_with('#') {
             self.accent = "#1DB954".to_string();
         }
+        if !self.font_scale.is_finite() {
+            self.font_scale = 1.0;
+        }
+        self.font_scale = self.font_scale.clamp(0.8, 1.4);
         if self.history.len() > HISTORY_LIMIT {
             self.history.truncate(HISTORY_LIMIT);
         }
@@ -276,7 +305,6 @@ impl UserData {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::CoreError;
 
     #[test]
     fn defaults_are_sane() {

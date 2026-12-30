@@ -1,16 +1,22 @@
 #![forbid(unsafe_code)]
 //! minispot player: offline desktop music player (egui + rodio).
 //!
-//! The player never performs any network requests. It reads the local
-//! `index.json` written by `sync` and stores the user profile (playlists,
-//! likes, history, playback position, volume, theme) in `user_data.json`.
+//! The player reads the local `index.json` written by `sync`/importers and
+//! stores the user profile (playlists, likes, history, playback position,
+//! volume, theme) in `user_data.json`. Network access happens only when the
+//! user explicitly imports a link, searches with AI or asks AI to categorise
+//! the library.
 
+mod ai_state;
 mod app;
 mod audio;
+mod audio_fx;
 mod covers;
 mod decoder;
 mod icons;
+mod imports;
 mod mpris;
+mod settings;
 mod theme;
 mod ui;
 
@@ -25,15 +31,17 @@ const ICON_BYTES: &[u8] = include_bytes!("../../../assets/icon.png");
 struct Cli {
     library: Option<PathBuf>,
     data_dir: Option<PathBuf>,
+    config: PathBuf,
 }
 
 fn print_help() {
     println!(
         "minispot player — офлайн-плеер для библиотеки minispot\n\n\
-         ИСПОЛЬЗОВАНИЕ:\n    player [--library <DIR>] [--data-dir <DIR>]\n\n\
+         ИСПОЛЬЗОВАНИЕ:\n    player [--config <FILE>] [--library <DIR>] [--data-dir <DIR>]\n\n\
          ОПЦИИ:\n    \
-         --library <DIR>    директория библиотеки с index.json (по умолчанию ./library\n\
-         \x20                  или переменная окружения MINISPOT_LIBRARY)\n    \
+         --config <FILE>    путь к config.toml (по умолчанию ./config.toml)\n    \
+         --library <DIR>    директория библиотеки с index.json (по умолчанию из\n\
+         \x20                  config.toml или ./library / MINISPOT_LIBRARY)\n    \
          --data-dir <DIR>   директория профиля user_data.json (по умолчанию системная\n\
          \x20                  или переменная окружения MINISPOT_DATA_DIR)\n    \
          -h, --help         показать эту справку\n\n\
@@ -48,6 +56,7 @@ fn parse_args() -> Result<Option<Cli>, String> {
     let mut cli = Cli {
         library: None,
         data_dir: None,
+        config: PathBuf::from("config.toml"),
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -63,6 +72,12 @@ fn parse_args() -> Result<Option<Cli>, String> {
                     .next()
                     .ok_or_else(|| "для --data-dir требуется путь".to_string())?;
                 cli.data_dir = Some(PathBuf::from(value));
+            }
+            "--config" | "-c" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "для --config требуется путь".to_string())?;
+                cli.config = PathBuf::from(value);
             }
             "--help" | "-h" => {
                 print_help();
@@ -121,20 +136,28 @@ fn main() {
         }
     };
 
+    let config_dir = cli
+        .config
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let config = minispot_core::Config::load_or_default(&cli.config).unwrap_or_default();
     let library_dir = cli
         .library
         .or_else(|| std::env::var_os("MINISPOT_LIBRARY").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("library"));
+        .unwrap_or_else(|| config.resolve_paths(&config_dir).library_dir);
     let data_dir = cli
         .data_dir
         .or_else(|| std::env::var_os("MINISPOT_DATA_DIR").map(PathBuf::from))
         .unwrap_or_else(default_data_dir);
 
     info!(
-        "minispot player {} | библиотека: {} | профиль: {}",
+        "minispot player {} | библиотека: {} | профиль: {} | конфиг: {}",
         env!("CARGO_PKG_VERSION"),
         library_dir.display(),
-        data_dir.display()
+        data_dir.display(),
+        cli.config.display()
     );
 
     let options = eframe::NativeOptions {
@@ -155,6 +178,8 @@ fn main() {
                 cc,
                 library_dir.clone(),
                 data_dir.clone(),
+                cli.config.clone(),
+                config_dir.clone(),
             )))
         }),
     );

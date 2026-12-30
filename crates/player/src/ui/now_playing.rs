@@ -58,6 +58,7 @@ pub fn show(app: &mut App, ctx: &Context, actions: &mut Vec<Action>) {
             let (theme_icon, theme_tip) = match app.user.theme {
                 ThemeMode::Dark => (Icon::Moon, "Светлая тема"),
                 ThemeMode::Light => (Icon::Sun, "Тёмная тема"),
+                ThemeMode::System => (Icon::Moon, "Переключить тему"),
             };
             if ui::icon_button(
                 ui,

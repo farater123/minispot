@@ -60,6 +60,18 @@ pub fn show(app: &mut App, ctx: &eframe::egui::Context, actions: &mut Vec<Action
             {
                 actions.push(Action::SetView(View::History));
             }
+            ui.add_space(8.0);
+            for (icon, label, view) in [
+                (Icon::Download, "Импорт", View::Import),
+                (Icon::Playlist, "Импорт библиотеки", View::ImportLibrary),
+                (Icon::Sparkle, "ИИ-поиск", View::AiSearch),
+                (Icon::Tag, "Категории", View::Categories),
+                (Icon::Settings, "Настройки", View::Settings),
+            ] {
+                if nav_item(ui, icon, label, app.view == view, &palette).clicked() {
+                    actions.push(Action::SetView(view));
+                }
+            }
             ui.add_space(14.0);
 
             // Playlists header with "+" button.
@@ -329,6 +341,7 @@ fn footer(ui: &mut Ui, app: &mut App, actions: &mut Vec<Action>, palette: &Palet
     let (icon, label) = match app.user.theme {
         ThemeMode::Dark => (Icon::Moon, "Тёмная тема"),
         ThemeMode::Light => (Icon::Sun, "Светлая тема"),
+        ThemeMode::System => (Icon::Moon, "Системная тема"),
     };
     icons::paint(
         &ui.painter_at(theme_rect),

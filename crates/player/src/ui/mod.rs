@@ -1,11 +1,15 @@
 //! Egui UI panels and shared custom widgets.
 
+pub mod ai_search;
+pub mod categories;
+pub mod import;
 pub mod library;
 pub mod modals;
 pub mod notice_bar;
 pub mod now_playing;
 pub mod player_bar;
 pub mod queue;
+pub mod settings;
 pub mod sidebar;
 
 use std::hash::Hash;

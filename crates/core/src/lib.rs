@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod ai;
 mod categories;
 pub mod config;
 mod error;
@@ -19,6 +20,7 @@ mod storage;
 mod track;
 mod user_data;
 
+pub use ai::{AiCache, AiClient, AiError, Candidate, CandidateSource};
 pub use categories::{category_kind, CategoriesStore, Category, CategoryGroup};
 pub use config::{
     AiConfig, AiKey, AudioQuality, Config, ImportConfig, Paths, TrackEndBehavior, UiConfig,

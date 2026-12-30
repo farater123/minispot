@@ -22,7 +22,7 @@ use minispot_core::{AudioQuality, ImportConfig};
 use serde::{Deserialize, Serialize};
 
 pub use library::{download_entry_to_library, download_to_library, rebuild_index, ImportedTrack};
-pub use metadata::{extract_tags, sha256_file, CoverArt, TagInfo};
+pub use metadata::{extract_tags, sha256_file, track_id_for, CoverArt, TagInfo};
 pub use spotify::SpotifyImporter;
 pub use ytdlp::YtDlp;
 

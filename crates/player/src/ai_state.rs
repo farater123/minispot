@@ -1,0 +1,471 @@
+//! Background AI jobs (categorisation and search) and their UI state.
+
+use std::path::PathBuf;
+use std::sync::mpsc::Sender;
+use std::thread;
+
+use eframe::egui::Context;
+use minispot_core::{
+    unix_now, AiCache, AiClient, AiConfig, AiError, Candidate, CandidateSource, CategoriesStore,
+    Index, Track,
+};
+use minispot_importers::{search_youtube, ImporterConfig, ResolvedTrack};
+
+use crate::app::App;
+
+/// Error surfaced to the UI, with a flag for the "balance is empty" case.
+#[derive(Debug, Clone)]
+pub struct AiFailure {
+    pub message: String,
+    pub is_balance: bool,
+    pub key_status: Option<String>,
+}
+
+impl AiFailure {
+    pub fn from_error(err: &AiError) -> Self {
+        Self {
+            message: err.to_string(),
+            is_balance: err.is_balance(),
+            key_status: err.key_status().map(str::to_string),
+        }
+    }
+}
+
+/// Result of one categorisation run.
+#[derive(Debug, Clone)]
+pub struct CategorizeReport {
+    pub total: usize,
+    /// Number of tracks that received at least one category.
+    pub categorized: usize,
+}
+
+/// Result of an AI search (local + optional LLM picks).
+#[derive(Debug, Clone)]
+pub struct SearchOutcome {
+    pub query: String,
+    pub candidates: Vec<Candidate>,
+}
+
+/// Messages from AI worker threads.
+#[derive(Debug)]
+pub enum AiEvent {
+    Categorized(Result<CategorizeReport, AiFailure>),
+    Searched(Result<SearchOutcome, AiFailure>),
+    WebSearched(Result<(String, Vec<Candidate>), String>),
+}
+
+/// UI state of the "Категории" and "ИИ-поиск" screens.
+#[derive(Default)]
+pub struct AiState {
+    pub busy: bool,
+    pub progress: Option<(usize, usize)>,
+    pub status: Option<String>,
+    pub error: Option<String>,
+    pub balance_error: Option<String>,
+    pub selected_group: Option<String>,
+    pub auto_playlists: bool,
+
+    // AI search screen.
+    pub search_query: String,
+    pub searching: bool,
+    pub search_results: Vec<Candidate>,
+    pub search_done: bool,
+    pub search_error: Option<String>,
+    pub search_note: Option<String>,
+    pub refine_query: String,
+    pub show_refine: bool,
+    pub web_query: String,
+    pub web_pool: Vec<Candidate>,
+    pub web_shown: usize,
+    pub web_loading: bool,
+    pub web_error: Option<String>,
+}
+
+/// Spawn categorisation of the whole library in a background thread.
+pub fn spawn_categorize(
+    tracks: Vec<Track>,
+    config: AiConfig,
+    cache_path: PathBuf,
+    categories_path: PathBuf,
+    mut store: CategoriesStore,
+    tx: Sender<AiEvent>,
+    ctx: Context,
+) {
+    thread::spawn(move || {
+        let result = (|| -> Result<CategorizeReport, AiFailure> {
+            let mut client =
+                AiClient::new(&config, &cache_path).map_err(|err| AiFailure::from_error(&err))?;
+            let categories = client
+                .categorize_tracks(&tracks)
+                .map_err(|err| AiFailure::from_error(&err))?;
+            let now = unix_now();
+            let mut categorized = 0usize;
+            for category in &categories {
+                if !category.categories.is_empty() {
+                    categorized += 1;
+                }
+                store.set(&category.track_id, category.categories.clone(), now);
+            }
+            if let Err(err) = store.save(&categories_path) {
+                return Err(AiFailure {
+                    message: format!("не удалось сохранить categories.json: {err}"),
+                    is_balance: false,
+                    key_status: None,
+                });
+            }
+            Ok(CategorizeReport {
+                total: tracks.len(),
+                categorized,
+            })
+        })();
+        let _ = tx.send(AiEvent::Categorized(result));
+        ctx.request_repaint();
+    });
+}
+
+/// Spawn an AI search (local fuzzy + optional LLM selection).
+pub fn spawn_ai_search(
+    query: String,
+    index: Index,
+    config: AiConfig,
+    cache_path: PathBuf,
+    tx: Sender<AiEvent>,
+    ctx: Context,
+) {
+    thread::spawn(move || {
+        let result = (|| -> Result<SearchOutcome, AiFailure> {
+            let mut client =
+                AiClient::new(&config, &cache_path).map_err(|err| AiFailure::from_error(&err))?;
+            let candidates = client
+                .ai_search(&query, &index)
+                .map_err(|err| AiFailure::from_error(&err))?;
+            Ok(SearchOutcome { query, candidates })
+        })();
+        let _ = tx.send(AiEvent::Searched(result));
+        ctx.request_repaint();
+    });
+}
+
+/// Spawn a yt-dlp YouTube search; candidates are shown 3 at a time.
+pub fn spawn_web_search(
+    query: String,
+    importer: ImporterConfig,
+    tx: Sender<AiEvent>,
+    ctx: Context,
+) {
+    thread::spawn(move || {
+        let result = search_youtube(&query, 9, &importer)
+            .map(|tracks| {
+                let candidates = tracks
+                    .into_iter()
+                    .map(|track| Candidate {
+                        track_id: None,
+                        title: track.title.clone(),
+                        artist: track.display_artist().to_string(),
+                        album: None,
+                        duration: track.duration,
+                        source: CandidateSource::Youtube,
+                        url: Some(track.source_url.clone()),
+                        query: Some(query.clone()),
+                        score: 50.0,
+                    })
+                    .collect::<Vec<_>>();
+                (query, candidates)
+            })
+            .map_err(|err| format!("{err:#}"));
+        let _ = tx.send(AiEvent::WebSearched(result));
+        ctx.request_repaint();
+    });
+}
+
+/// Convert a YouTube candidate into a resolved track ready for the import queue.
+pub fn resolved_from_candidate(candidate: &Candidate) -> ResolvedTrack {
+    let url = candidate.url.clone().unwrap_or_default();
+    let query = candidate
+        .query
+        .clone()
+        .or_else(|| Some(format!("{} - {}", candidate.artist, candidate.title)))
+        .unwrap_or_default();
+    ResolvedTrack {
+        source: "youtube".into(),
+        source_url: url,
+        title: candidate.title.clone(),
+        artist: candidate.artist.clone(),
+        album: candidate.album.clone(),
+        duration: candidate.duration,
+        thumbnail_url: None,
+        match_query: (!query.trim().is_empty()).then_some(query),
+        entries: Vec::new(),
+    }
+}
+
+impl App {
+    /// Start categorising the whole library in the background.
+    pub fn start_categorize(&mut self) {
+        if self.ai.busy {
+            return;
+        }
+        let tracks: Vec<Track> = self.library.tracks().to_vec();
+        if tracks.is_empty() {
+            self.notice("Библиотека пуста — нечего категоризировать", true);
+            return;
+        }
+        self.ai.busy = true;
+        self.ai.error = None;
+        self.ai.balance_error = None;
+        self.ai.status = Some(format!("Категоризирую {} треков…", tracks.len()));
+        let cache_path = self.library.root().join("ai_cache.json");
+        spawn_categorize(
+            tracks,
+            self.config.ai.clone(),
+            cache_path,
+            self.categories_path.clone(),
+            self.categories.clone(),
+            self.ai_tx.clone(),
+            self.ctx.clone(),
+        );
+    }
+
+    /// Start an AI search for `query` (uses `self.ai.search_query` when empty).
+    pub fn start_ai_search(&mut self) {
+        let query = self.ai.search_query.trim().to_string();
+        if query.is_empty() {
+            self.notice("Введите запрос для ИИ-поиска", true);
+            return;
+        }
+        if self.ai.searching {
+            return;
+        }
+        self.ai.searching = true;
+        self.ai.search_done = false;
+        self.ai.search_error = None;
+        self.ai.search_note = None;
+        self.ai.search_results.clear();
+        self.ai.web_pool.clear();
+        self.ai.web_shown = 0;
+        self.ai.web_error = None;
+        self.ai.web_loading = false;
+        self.ai.web_query.clear();
+        self.ai.refine_query = query.clone();
+        self.ai.show_refine = false;
+        let cache_path = self.library.root().join("ai_cache.json");
+        spawn_ai_search(
+            query,
+            self.library.index().clone(),
+            self.config.ai.clone(),
+            cache_path,
+            self.ai_tx.clone(),
+            self.ctx.clone(),
+        );
+    }
+
+    /// Run a yt-dlp search for the given query.
+    pub fn start_web_search(&mut self, query: String) {
+        let query = query.trim().to_string();
+        if query.is_empty() {
+            return;
+        }
+        self.ai.web_loading = true;
+        self.ai.web_error = None;
+        self.ai.web_query = query.clone();
+        let importer = ImporterConfig::from_import_config(&self.config.import);
+        spawn_web_search(query, importer, self.ai_tx.clone(), self.ctx.clone());
+    }
+
+    /// Show the next 3 web candidates, or search again when the pool is empty.
+    pub fn search_more(&mut self) {
+        if self.ai.web_loading {
+            return;
+        }
+        if self.ai.web_shown + 3 < self.ai.web_pool.len() {
+            self.ai.web_shown += 3;
+            return;
+        }
+        if self.ai.web_pool.is_empty() && self.ai.web_query.trim().is_empty() {
+            let query = if !self.ai.refine_query.trim().is_empty() {
+                self.ai.refine_query.trim().to_string()
+            } else {
+                self.ai.search_query.trim().to_string()
+            };
+            self.start_web_search(query);
+            return;
+        }
+        self.notice(
+            "Кандидаты закончились — уточните запрос в поле «Нет нужного трека»",
+            false,
+        );
+    }
+
+    /// Remember a balance/auth failure: mark the key profile, save the config
+    /// and set the banner shown on the AI screens and in settings.
+    pub fn record_ai_failure(&mut self, failure: &AiFailure) {
+        if let Some(status) = failure.key_status.as_deref() {
+            let key = self.config.ai.api_key.trim().to_string();
+            let mut changed = false;
+            for profile in &mut self.config.ai.keys {
+                if !key.is_empty() && profile.api_key.trim() == key {
+                    profile.status = Some(status.to_string());
+                    changed = true;
+                }
+            }
+            self.settings.mark_key_status(status);
+            if changed {
+                if let Err(err) = self.config.save(&self.config_path) {
+                    log::warn!("не удалось сохранить статус ключа: {err}");
+                }
+            }
+        }
+        if failure.is_balance {
+            self.ai.balance_error = Some(failure.message.clone());
+        }
+    }
+
+    /// Create or update playlists named after every category group.
+    pub fn create_auto_playlists(&mut self) -> usize {
+        let groups = self.categories.groups();
+        let mut updated = 0usize;
+        for group in groups {
+            let ids: Vec<String> = group
+                .track_ids
+                .iter()
+                .filter(|id| self.library.track(id).is_some())
+                .cloned()
+                .collect();
+            if ids.is_empty() {
+                continue;
+            }
+            let name = group.name.clone();
+            let playlist_id = match self.user.playlists.iter().find(|p| p.name == name) {
+                Some(existing) => existing.id.clone(),
+                None => {
+                    let base = format!("pl_cat_{}", &minispot_importers::track_id_for(&name)[4..]);
+                    let mut id = base.clone();
+                    let mut suffix = 1;
+                    while self.user.playlist(&id).is_some() {
+                        id = format!("{base}_{suffix}");
+                        suffix += 1;
+                    }
+                    if let Err(err) = self.user.create_playlist(id.clone(), &name, unix_now()) {
+                        log::warn!("не удалось создать плейлист «{name}»: {err}");
+                        continue;
+                    }
+                    id
+                }
+            };
+            if let Some(playlist) = self.user.playlist_mut(&playlist_id) {
+                if playlist.tracks != ids {
+                    playlist.tracks = ids;
+                    self.dirty = true;
+                    updated += 1;
+                }
+            }
+        }
+        updated
+    }
+
+    /// Process background AI events (called once per frame).
+    pub fn poll_ai_events(&mut self) {
+        let events: Vec<AiEvent> = self.ai_rx.try_iter().collect();
+        for event in events {
+            self.handle_ai_event(event);
+        }
+    }
+
+    fn handle_ai_event(&mut self, event: AiEvent) {
+        match event {
+            AiEvent::Categorized(result) => {
+                self.ai.busy = false;
+                self.ai.progress = None;
+                match result {
+                    Ok(report) => {
+                        if let Ok(store) = CategoriesStore::load(&self.categories_path) {
+                            self.categories = store;
+                        }
+                        self.ai.error = None;
+                        let message = format!(
+                            "Категоризировано {}/{} треков",
+                            report.categorized, report.total
+                        );
+                        self.ai.status = Some(message.clone());
+                        if self.ai.auto_playlists {
+                            let updated = self.create_auto_playlists();
+                            self.notice(
+                                format!("{message}; автоплейлистов обновлено: {updated}"),
+                                false,
+                            );
+                        } else {
+                            self.notice(message, false);
+                        }
+                        self.dirty = true;
+                    }
+                    Err(failure) => {
+                        self.record_ai_failure(&failure);
+                        self.ai.error = Some(failure.message.clone());
+                        self.ai.status = None;
+                        self.notice(failure.message, true);
+                    }
+                }
+            }
+            AiEvent::Searched(result) => {
+                self.ai.searching = false;
+                match result {
+                    Ok(outcome) => {
+                        self.ai.search_results = outcome.candidates;
+                        self.ai.search_done = true;
+                        self.ai.search_error = None;
+                        if self.ai.search_results.is_empty() {
+                            self.ai.search_note = Some(
+                                "В библиотеке ничего не найдено — ищу на YouTube…".to_string(),
+                            );
+                            self.start_web_search(outcome.query);
+                        }
+                    }
+                    Err(failure) => {
+                        let query = self.ai.search_query.trim().to_string();
+                        let message = failure.message.clone();
+                        self.record_ai_failure(&failure);
+                        self.ai.search_error = Some(message.clone());
+                        self.ai.search_note = Some(format!(
+                            "ИИ недоступен: {message} Показаны результаты поиска на YouTube."
+                        ));
+                        if query.is_empty() {
+                            self.ai.search_done = true;
+                        } else {
+                            self.start_web_search(query);
+                        }
+                    }
+                }
+            }
+            AiEvent::WebSearched(result) => {
+                self.ai.web_loading = false;
+                match result {
+                    Ok((query, candidates)) => {
+                        self.ai.web_query = query;
+                        self.ai.web_pool = candidates;
+                        self.ai.web_shown = 0;
+                        self.ai.web_error = None;
+                        if self.ai.web_pool.is_empty() && self.ai.search_error.is_none() {
+                            self.ai.search_note =
+                                Some("YouTube не вернул результатов — уточните запрос".into());
+                        }
+                    }
+                    Err(err) => {
+                        self.ai.web_error = Some(err);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Remove cached category assignments (used by "Очистить кэш категорий").
+pub fn clear_category_cache_files(
+    categories_path: &std::path::Path,
+    library_dir: &std::path::Path,
+) {
+    let _ = std::fs::remove_file(categories_path);
+    let cache_path = library_dir.join("ai_cache.json");
+    let mut cache = AiCache::load(&cache_path);
+    cache.categories.clear();
+    let _ = cache.save(&cache_path);
+}

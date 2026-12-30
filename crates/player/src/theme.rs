@@ -57,10 +57,27 @@ pub struct Palette {
 }
 
 impl Palette {
+    #[allow(dead_code)]
     pub fn new(mode: ThemeMode, accent: &str) -> Self {
+        Self::new_with_system(mode, accent, None)
+    }
+
+    /// Build a palette; `System` resolves through `system_dark` (dark when
+    /// unknown).
+    pub fn new_with_system(mode: ThemeMode, accent: &str, system_dark: Option<bool>) -> Self {
         let accent = parse_hex(accent)
             .or_else(|| parse_hex(DEFAULT_ACCENT))
             .unwrap_or(Color32::from_rgb(0x1D, 0xB9, 0x54));
+        let mode = match mode {
+            ThemeMode::System => {
+                if system_dark.unwrap_or(true) {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                }
+            }
+            other => other,
+        };
         match mode {
             ThemeMode::Dark => Self {
                 dark: true,
@@ -77,7 +94,7 @@ impl Palette {
                 input_bg: Color32::from_rgb(0x24, 0x24, 0x24),
                 on_accent: Color32::from_rgb(0x0B, 0x0B, 0x0B),
             },
-            ThemeMode::Light => Self {
+            ThemeMode::Light | ThemeMode::System => Self {
                 dark: false,
                 bg: Color32::from_rgb(0xF4, 0xF4, 0xF4),
                 panel: Color32::from_rgb(0xFF, 0xFF, 0xFF),
