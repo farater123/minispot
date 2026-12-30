@@ -2,14 +2,15 @@
 //! online playback (cached in `cache/streams/`) or saving to the library.
 
 use eframe::egui::{
-    vec2, Button, CentralPanel, Context, FontId, Frame, Margin, RichText, ScrollArea, Stroke,
-    TextEdit, Ui,
+    pos2, vec2, Button, CentralPanel, Context, CursorIcon, FontId, Frame, Margin, Rect, RichText,
+    ScrollArea, Sense, Stroke, TextEdit, Ui,
 };
 use minispot_core::Candidate;
 
 use crate::ai_state::resolved_from_candidate;
 use crate::app::{Action, App};
 use crate::theme::{self, Palette};
+use crate::ui;
 
 fn panel(app: &App) -> Frame {
     Frame::none().fill(app.palette.bg).inner_margin(Margin {
@@ -73,56 +74,95 @@ fn small_button(ui: &mut Ui, label: &str, primary: bool, palette: &Palette) -> b
 }
 
 fn candidate_card(ui: &mut Ui, app: &mut App, candidate: &Candidate, palette: &Palette) {
-    Frame::none()
-        .fill(palette.card)
-        .rounding(10.0)
-        .stroke(Stroke::new(1.0_f32, palette.border))
-        .inner_margin(Margin::symmetric(14.0, 10.0))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new(&candidate.title)
-                            .font(theme::bold(14.0))
-                            .color(palette.text),
-                    );
-                    let duration = if candidate.duration > 0 {
-                        format!(" · {}", minispot_core::format_duration(candidate.duration))
-                    } else {
-                        String::new()
-                    };
-                    ui.label(
-                        RichText::new(format!("{} · YouTube{duration}", candidate.artist))
-                            .size(12.0)
-                            .color(palette.muted),
-                    );
-                });
-                ui.with_layout(
-                    eframe::egui::Layout::right_to_left(eframe::egui::Align::Center),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        if small_button(ui, "Скачать", false, palette) {
-                            let resolved = resolved_from_candidate(candidate);
-                            app.enqueue_resolved(&resolved, &[true], None);
-                            app.notice(
-                                "Скачивание добавлено в очередь импорта (экран «Импорт»)",
-                                false,
-                            );
-                        }
-                        let url = candidate.url.clone().unwrap_or_default();
-                        if small_button(ui, "Играть онлайн", true, palette) {
-                            app.play_online(
-                                candidate.title.clone(),
-                                candidate.artist.clone(),
-                                candidate.duration,
-                                url,
-                            );
-                        }
-                    },
-                );
-            });
-        });
+    let height = 58.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let row_id = ui.make_persistent_id(("yt-search-row", &candidate.title, &candidate.url));
+    let response = ui
+        .interact(rect, row_id, Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let row_rect = rect.shrink2(vec2(0.0, 1.0));
+    if response.contains_pointer() {
+        ui.painter().rect_filled(row_rect, 8.0, palette.hover);
+    } else {
+        ui.painter().rect_filled(row_rect, 8.0, palette.card);
+    }
+
+    let download_w = 84.0;
+    let download_rect = Rect::from_min_size(
+        pos2(rect.right() - 10.0 - download_w, rect.center().y - 15.0),
+        vec2(download_w, 30.0),
+    );
+    let text_w = (download_rect.left() - rect.left() - 16.0).max(80.0);
+    let title_rect = Rect::from_min_size(
+        pos2(rect.left() + 12.0, rect.top() + 10.0),
+        vec2(text_w, 20.0),
+    );
+    let artist_rect = Rect::from_min_size(
+        pos2(rect.left() + 12.0, rect.top() + 30.0),
+        vec2(text_w, 18.0),
+    );
+
+    let painter = ui.painter_at(rect);
+    ui::text_left(
+        &painter,
+        title_rect,
+        &candidate.title,
+        theme::bold(14.0),
+        palette.text,
+    );
+    let duration = if candidate.duration > 0 {
+        format!(" · {}", minispot_core::format_duration(candidate.duration))
+    } else {
+        String::new()
+    };
+    ui::text_left(
+        &painter,
+        artist_rect,
+        &format!("{} · YouTube{duration}", candidate.artist),
+        FontId::proportional(12.0),
+        palette.muted,
+    );
+
+    let download_clicked = ui
+        .put(
+            download_rect,
+            Button::new(RichText::new("Скачать").color(palette.text).size(12.0))
+                .fill(palette.bg)
+                .stroke(Stroke::new(1.0_f32, palette.border))
+                .rounding(7.0),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .clicked();
+
+    let mut menu_play = false;
+    let mut menu_download = false;
+    response.context_menu(|ui| {
+        if ui.button("Играть онлайн").clicked() {
+            menu_play = true;
+            ui.close_menu();
+        }
+        if ui.button("Скачать").clicked() {
+            menu_download = true;
+            ui.close_menu();
+        }
+    });
+
+    if download_clicked || menu_download {
+        let resolved = resolved_from_candidate(candidate);
+        app.enqueue_resolved(&resolved, &[true], None);
+        app.notice(
+            "Скачивание добавлено в очередь импорта (экран «Импорт»)",
+            false,
+        );
+    } else if (response.clicked() && !response.double_clicked()) || menu_play {
+        let url = candidate.url.clone().unwrap_or_default();
+        app.play_online(
+            candidate.title.clone(),
+            candidate.artist.clone(),
+            candidate.duration,
+            url,
+        );
+    }
 }
 
 pub fn show(app: &mut App, ctx: &Context, _actions: &mut Vec<Action>) {

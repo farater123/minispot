@@ -299,6 +299,9 @@ impl PlayQueue {
         let current = self.current().map(str::to_string);
         self.shuffle = enabled;
         if enabled {
+            // A fresh seed each time shuffle is enabled so repeated toggles do
+            // not replay the same permutation.
+            self.seed = self.seed.wrapping_add(1);
             // Start a fresh shuffled pass with the current track first.
             match current
                 .as_deref()
@@ -573,6 +576,77 @@ mod tests {
         assert!(!q.jump_to("missing"));
         assert!(q.jump_to("a"));
         assert_eq!(play(&q), Some("a"));
+    }
+
+    #[test]
+    fn full_shuffle_without_current_starts_first_shuffled_track() {
+        let mut q = queue(&["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]);
+        q.set_shuffle(true);
+        let order: Vec<String> = q.playback_order().iter().map(|s| s.to_string()).collect();
+        assert_eq!(order.len(), 10);
+        let mut sorted = order.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]);
+        // Nothing is current yet; start() picks the first shuffled item.
+        assert_eq!(q.current(), None);
+        assert_eq!(q.start(), QueueChange::Play(order[0].clone()));
+
+        // Walking next visits every remaining track exactly once, then stops
+        // with repeat off (no repeats until exhaustion).
+        let mut seen = vec![order[0].clone()];
+        while let QueueChange::Play(id) = q.next(false) {
+            seen.push(id);
+        }
+        assert_eq!(seen, order);
+        assert_eq!(q.next(false), QueueChange::Stop);
+
+        // Toggling shuffle off restores source order and keeps the current
+        // track active; toggling it on again produces a fresh permutation.
+        let current = q.current().map(str::to_string);
+        q.set_shuffle(false);
+        assert_eq!(q.current().map(str::to_string), current);
+        assert_eq!(
+            q.playback_order(),
+            ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]
+        );
+        q.set_shuffle(true);
+        assert_eq!(q.current().map(str::to_string), current);
+        assert_eq!(q.cursor(), Some(0));
+    }
+
+    #[test]
+    fn repeat_modes_work_with_shuffle() {
+        let mut q = queue(&["a", "b", "c", "d", "e", "f"]);
+        q.set_shuffle(true);
+        let order: Vec<String> = q.playback_order().iter().map(|s| s.to_string()).collect();
+        q.start();
+        // Repeat one replays the current track on auto end.
+        q.repeat = RepeatMode::One;
+        assert_eq!(q.next(true), QueueChange::Play(order[0].clone()));
+        // Manual next still advances through the shuffled order.
+        assert_eq!(q.next(false), QueueChange::Play(order[1].clone()));
+        // Repeat all wraps to the start of the same shuffled order.
+        q.repeat = RepeatMode::All;
+        q.jump_to(&order[5]);
+        assert_eq!(q.next(false), QueueChange::Play(order[0].clone()));
+        // Previous walks back through the shuffled order and wraps with all.
+        assert_eq!(q.previous(), QueueChange::Play(order[5].clone()));
+    }
+
+    #[test]
+    fn shuffle_previous_does_not_repeat_until_exhausted() {
+        let mut q = queue(&["a", "b", "c", "d", "e"]);
+        q.set_shuffle(true);
+        let order: Vec<String> = q.playback_order().iter().map(|s| s.to_string()).collect();
+        q.start();
+        for expected in order.iter().skip(1) {
+            assert_eq!(q.next(false), QueueChange::Play(expected.clone()));
+        }
+        assert_eq!(q.next(false), QueueChange::Stop);
+        // Walking back goes through the shuffled order without repeats.
+        for expected in order.iter().rev().skip(1) {
+            assert_eq!(q.previous(), QueueChange::Play(expected.clone()));
+        }
     }
 
     #[test]

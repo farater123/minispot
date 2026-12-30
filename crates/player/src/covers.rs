@@ -15,10 +15,17 @@ use log::{debug, warn};
 
 const THUMB_SIZE: u32 = 96;
 const BIG_SIZE: u32 = 520;
+/// Maximum number of small cover textures kept alive (LRU eviction).
+const MAX_THUMBS: usize = 160;
+
+enum Source {
+    File(PathBuf),
+    Url(String),
+}
 
 struct Job {
     key: String,
-    path: PathBuf,
+    source: Source,
     size: u32,
 }
 
@@ -35,6 +42,9 @@ pub struct CoverStore {
     rx: Receiver<Finished>,
     requested: HashSet<String>,
     textures: HashMap<String, Option<TextureHandle>>,
+    /// Last-use tick per texture key (LRU bookkeeping).
+    access: HashMap<String, u64>,
+    tick: u64,
     default_texture: TextureHandle,
     active_big: Option<String>,
 }
@@ -62,6 +72,8 @@ impl CoverStore {
             rx: done_rx,
             requested: HashSet::new(),
             textures: HashMap::new(),
+            access: HashMap::new(),
+            tick: 0,
             default_texture,
             active_big: None,
         }
@@ -111,25 +123,70 @@ impl CoverStore {
         self.ensure(key, path, BIG_SIZE)
     }
 
+    /// Thumbnail downloaded from a remote URL (YouTube recommendation cards).
+    /// Results are cached by key; failed downloads fall back to the default
+    /// cover and are not retried every frame.
+    pub fn thumb_remote(&mut self, key: String, url: Option<String>) -> &TextureHandle {
+        let source = url.filter(|u| !u.trim().is_empty()).map(Source::Url);
+        self.ensure_source(key, source, THUMB_SIZE)
+    }
+
     fn ensure(&mut self, key: String, path: Option<PathBuf>, size: u32) -> &TextureHandle {
+        let source = path.filter(|p| p.is_file()).map(Source::File);
+        self.ensure_source(key, source, size)
+    }
+
+    fn ensure_source(&mut self, key: String, source: Option<Source>, size: u32) -> &TextureHandle {
         if !self.textures.contains_key(&key) && self.requested.insert(key.clone()) {
-            match path {
-                Some(path) if path.is_file() => {
+            match source {
+                Some(source) => {
                     let _ = self._tx.send(Job {
                         key: key.clone(),
-                        path,
+                        source,
                         size,
                     });
                 }
-                _ => {
+                None => {
                     self.textures.insert(key.clone(), None);
                 }
             }
         }
+        self.touch(&key);
+        self.evict_thumbs();
         self.textures
             .get(&key)
             .and_then(|t| t.as_ref())
             .unwrap_or(&self.default_texture)
+    }
+
+    fn touch(&mut self, key: &str) {
+        self.tick = self.tick.wrapping_add(1);
+        self.access.insert(key.to_string(), self.tick);
+    }
+
+    /// Evict least-recently-used thumbnail textures above `MAX_THUMBS`.
+    /// Large now-playing covers are managed separately by `keep_only_big`.
+    fn evict_thumbs(&mut self) {
+        loop {
+            let count = self
+                .textures
+                .keys()
+                .filter(|key| !key.starts_with("big:"))
+                .count();
+            if count <= MAX_THUMBS {
+                break;
+            }
+            let victim = self
+                .textures
+                .keys()
+                .filter(|key| !key.starts_with("big:"))
+                .min_by_key(|key| self.access.get(*key).copied().unwrap_or(0))
+                .cloned();
+            let Some(victim) = victim else { break };
+            self.textures.remove(&victim);
+            self.requested.remove(&victim);
+            self.access.remove(&victim);
+        }
     }
 
     /// True while at least one requested texture has not been resolved yet.
@@ -155,13 +212,18 @@ impl CoverStore {
             .retain(|key, _| !key.starts_with("big:") || Some(key.as_str()) == keep.as_deref());
         self.requested
             .retain(|key| !key.starts_with("big:") || Some(key.as_str()) == keep.as_deref());
+        self.access
+            .retain(|key, _| !key.starts_with("big:") || Some(key.as_str()) == keep.as_deref());
         self.active_big = keep;
     }
 }
 
 fn worker(rx: Receiver<Job>, tx: Sender<Finished>) {
     while let Ok(job) = rx.recv() {
-        let image = decode_file(&job.path, job.size);
+        let image = match &job.source {
+            Source::File(path) => decode_file(path, job.size),
+            Source::Url(url) => decode_url(url, job.size),
+        };
         if tx
             .send(Finished {
                 key: job.key,
@@ -172,6 +234,19 @@ fn worker(rx: Receiver<Job>, tx: Sender<Finished>) {
             break;
         }
     }
+}
+
+fn decode_url(url: &str, size: u32) -> Result<ColorImage, String> {
+    let client = minispot_core::http::blocking_client(std::time::Duration::from_secs(12))?;
+    let response = client
+        .get(url)
+        .send()
+        .map_err(|err| format!("HTTP: {err}"))?;
+    if !response.status().is_success() {
+        return Err(format!("HTTP {}", response.status()));
+    }
+    let bytes = response.bytes().map_err(|err| format!("HTTP: {err}"))?;
+    decode_image_bytes(&bytes, size)
 }
 
 fn decode_file(path: &PathBuf, size: u32) -> Result<ColorImage, String> {
@@ -229,6 +304,32 @@ mod tests {
     #[test]
     fn garbage_is_an_error() {
         assert!(decode_image_bytes(b"not an image", 96).is_err());
+    }
+
+    #[test]
+    fn thumbnail_cache_evicts_least_recently_used() {
+        let ctx = Context::default();
+        let bytes = png_bytes(16, 16);
+        let mut store = CoverStore::new(&ctx, &bytes);
+        for i in 0..(MAX_THUMBS + 25) {
+            let key = format!("s:{i}");
+            let _ = store.thumb(key, None);
+        }
+        let thumbs = store
+            .textures
+            .keys()
+            .filter(|key| !key.starts_with("big:"))
+            .count();
+        assert!(thumbs <= MAX_THUMBS, "cache grew to {thumbs} textures");
+        // The oldest entries were evicted, the newest are still cached.
+        assert!(!store.textures.contains_key("s:0"));
+        assert!(store
+            .textures
+            .contains_key(&format!("s:{}", MAX_THUMBS + 24)));
+        // Touching an old key keeps it alive on the next eviction pass.
+        let _ = store.thumb("s:0".to_string(), None);
+        let _ = store.thumb(format!("s:{}", MAX_THUMBS + 25), None);
+        assert!(store.textures.contains_key("s:0"));
     }
 
     #[test]

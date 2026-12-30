@@ -547,7 +547,7 @@ fn add_tracks_modal(
                                 FontId::proportional(11.5),
                                 palette.muted,
                             );
-                            if ui::icon_button(
+                            let plus_clicked = ui::icon_button(
                                 ui,
                                 add_rect,
                                 ("addtrack", &row.id),
@@ -557,8 +557,41 @@ fn add_tracks_modal(
                                 "Добавить в плейлист",
                                 false,
                             )
-                            .clicked()
-                            {
+                            .clicked();
+                            let row_response = ui
+                                .interact(
+                                    rect,
+                                    ui.make_persistent_id(("addtrack-row", &row.id)),
+                                    Sense::click(),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand);
+                            if row_response.hovered() {
+                                ui.painter().rect_filled(rect, 8.0, palette.hover);
+                                // Repaint text above the hover background.
+                                let painter = ui.painter_at(rect);
+                                ui::rounded_image(ui, cover_rect, tex, 6.0);
+                                ui::text_left(
+                                    &painter,
+                                    Rect::from_min_max(
+                                        pos2(text_rect.left(), rect.top() + 6.0),
+                                        pos2(text_rect.right(), rect.top() + 24.0),
+                                    ),
+                                    &row.title,
+                                    theme::bold(13.0),
+                                    palette.text,
+                                );
+                                ui::text_left(
+                                    &painter,
+                                    Rect::from_min_max(
+                                        pos2(text_rect.left(), rect.top() + 24.0),
+                                        text_rect.max,
+                                    ),
+                                    &row.artist,
+                                    FontId::proportional(11.5),
+                                    palette.muted,
+                                );
+                            }
+                            if plus_clicked || (row_response.clicked() && !plus_clicked) {
                                 actions.push(Action::AddToPlaylist {
                                     playlist_id: playlist_id.to_string(),
                                     track_id: row.id.clone(),

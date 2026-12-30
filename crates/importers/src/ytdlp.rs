@@ -350,6 +350,20 @@ impl YtDlp {
 
     /// Search YouTube and return up to `limit` candidates.
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<ResolvedTrack>> {
+        Ok(self
+            .search_detailed(query, limit)?
+            .into_iter()
+            .map(|(track, _)| track)
+            .collect())
+    }
+
+    /// Like [`YtDlp::search`], but also returns `view_count` when YouTube
+    /// provides it (used for ranking online recommendations).
+    pub fn search_detailed(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<(ResolvedTrack, Option<u64>)>> {
         let query = query.trim();
         if query.is_empty() {
             bail!("Пустой поисковый запрос");
@@ -385,7 +399,12 @@ impl YtDlp {
             }
             track.entries.clear();
             track.match_query = None;
-            results.push(track);
+            let view_count = entry.get("view_count").and_then(|value| {
+                value
+                    .as_u64()
+                    .or_else(|| value.as_f64().filter(|v| *v >= 0.0).map(|v| v as u64))
+            });
+            results.push((track, view_count));
             if results.len() >= limit {
                 break;
             }

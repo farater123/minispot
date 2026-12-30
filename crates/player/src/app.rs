@@ -221,6 +221,24 @@ pub struct OnlineState {
     pub failed_flag: Option<Arc<AtomicBool>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ViewKey {
+    view: View,
+    search: String,
+    sort: SortKey,
+    sort_desc: bool,
+    revision: u64,
+}
+
+/// Cached ids for the current list view. Rebuilt only when the view, search
+/// query, sort settings or user/library revision change, so scrolling and
+/// playback do not re-sort the whole library every frame.
+struct ViewCache {
+    key: ViewKey,
+    ids: Arc<Vec<String>>,
+    total: usize,
+}
+
 pub struct App {
     pub library: Library,
     pub user: UserData,
@@ -233,6 +251,10 @@ pub struct App {
     pub palette: Palette,
     pub view: View,
     pub search: String,
+    /// Debounced search value actually used for filtering (150–250 ms).
+    pub search_applied: String,
+    /// When the search field last changed; used to debounce filtering.
+    pub search_edit_at: Option<Instant>,
     pub search_focused: bool,
     pub modal: Modal,
     pub modal_needs_focus: bool,
@@ -269,6 +291,8 @@ pub struct App {
     pub stream_rx: Receiver<StreamEvent>,
     /// ReplayGain gain factor of the loaded track (1.0 = no tag).
     pub normalization: f32,
+    view_cache: Option<ViewCache>,
+    view_revision: u64,
     last_save: Instant,
 }
 
@@ -452,6 +476,8 @@ impl App {
             palette,
             view,
             search: String::new(),
+            search_applied: String::new(),
+            search_edit_at: None,
             search_focused: false,
             modal: Modal::None,
             modal_needs_focus: false,
@@ -484,6 +510,7 @@ impl App {
                 } else {
                     Vec::new()
                 },
+                recs_generated_at: recs_cache.generated_at,
                 ..AiState::default()
             },
             telegram: crate::telegram_ui::TelegramState::default(),
@@ -494,6 +521,8 @@ impl App {
             ai_rx,
             settings,
             normalization,
+            view_cache: None,
+            view_revision: 0,
             last_save: Instant::now(),
         }
     }
@@ -708,7 +737,7 @@ impl App {
     pub fn library_tracks_filtered(&self) -> Vec<&Track> {
         let all: Vec<&Track> = self.library.tracks().iter().collect();
         sorted_tracks(
-            filter_refs(all, &self.search),
+            filter_refs(all, &self.search_applied),
             self.user.sort,
             self.user.sort_desc,
         )
@@ -722,14 +751,14 @@ impl App {
             .filter(|t| self.user.is_liked(&t.id))
             .collect();
         sorted_tracks(
-            filter_refs(liked, &self.search),
+            filter_refs(liked, &self.search_applied),
             self.user.sort,
             self.user.sort_desc,
         )
     }
 
     pub fn history_tracks(&self) -> Vec<&Track> {
-        let q = self.search.trim();
+        let q = self.search_applied.trim();
         self.user
             .history
             .iter()
@@ -739,7 +768,7 @@ impl App {
     }
 
     pub fn playlist_tracks(&self, playlist_id: &str) -> Vec<&Track> {
-        let q = self.search.trim();
+        let q = self.search_applied.trim();
         match self.user.playlist(playlist_id) {
             Some(playlist) => playlist
                 .tracks
@@ -751,22 +780,75 @@ impl App {
         }
     }
 
-    /// Ids of the tracks currently listed in the active view.
-    pub fn view_ids(&self) -> Vec<String> {
-        let tracks = match &self.view {
-            View::Library => self.library_tracks_filtered(),
-            View::Favorites => self.favorite_tracks(),
-            View::History => self.history_tracks(),
-            View::Playlist(id) => self.playlist_tracks(id),
-            View::Import
-            | View::ImportLibrary
-            | View::Youtube
-            | View::Categories
-            | View::AiSearch
-            | View::Recommendations
-            | View::Settings => Vec::new(),
+    /// Mark cached list views as stale (after user/library mutations).
+    pub fn invalidate_view_cache(&mut self) {
+        self.view_revision = self.view_revision.wrapping_add(1);
+    }
+
+    /// Return the cached ids for the active view, rebuilding on demand.
+    fn ensure_view(&mut self) -> &ViewCache {
+        let key = ViewKey {
+            view: self.view.clone(),
+            search: self.search_applied.clone(),
+            sort: self.user.sort,
+            sort_desc: self.user.sort_desc,
+            revision: self.view_revision,
         };
-        tracks.into_iter().map(|t| t.id.clone()).collect()
+        let needs = self
+            .view_cache
+            .as_ref()
+            .map_or(true, |cache| cache.key != key);
+        if needs {
+            let (ids, total) = {
+                let tracks = match &self.view {
+                    View::Library => self.library_tracks_filtered(),
+                    View::Favorites => self.favorite_tracks(),
+                    View::History => self.history_tracks(),
+                    View::Playlist(id) => self.playlist_tracks(id),
+                    View::Import
+                    | View::ImportLibrary
+                    | View::Youtube
+                    | View::Categories
+                    | View::AiSearch
+                    | View::Recommendations
+                    | View::Settings => Vec::new(),
+                };
+                let total = match &self.view {
+                    View::Library => self.library.tracks().len(),
+                    View::Favorites => self
+                        .library
+                        .tracks()
+                        .iter()
+                        .filter(|t| self.user.is_liked(&t.id))
+                        .count(),
+                    View::History => self.user.history.len(),
+                    View::Playlist(id) => self
+                        .user
+                        .playlist(id)
+                        .map(|playlist| playlist.tracks.len())
+                        .unwrap_or(0),
+                    _ => 0,
+                };
+                let ids: Vec<String> = tracks.into_iter().map(|t| t.id.clone()).collect();
+                (ids, total)
+            };
+            self.view_cache = Some(ViewCache {
+                key,
+                ids: Arc::new(ids),
+                total,
+            });
+        }
+        self.view_cache.as_ref().expect("view cache was just built")
+    }
+
+    /// Ids of the tracks currently listed in the active view (cached).
+    pub fn view_ids(&mut self) -> Arc<Vec<String>> {
+        self.ensure_view().ids.clone()
+    }
+
+    /// Number of items in the active view before the search filter.
+    pub fn view_total(&mut self) -> usize {
+        self.ensure_view().total
     }
 
     /// Position that should be shown on the progress bar.
@@ -826,8 +908,29 @@ impl App {
     }
 
     fn play_list_shuffled(&mut self, ids: Vec<String>) {
+        // Pressing "Перемешать" again turns shuffle off while keeping the
+        // current track and restoring the source order.
+        if self.queue.shuffle {
+            self.toggle_shuffle();
+            return;
+        }
+        let ids: Vec<String> = ids
+            .into_iter()
+            .filter(|id| self.library.track(id).is_some())
+            .collect();
+        if ids.is_empty() {
+            self.notice("Нет треков для воспроизведения", false);
+            return;
+        }
+        self.queue.repeat = self.user.repeat;
+        // Build the whole list shuffled from scratch, then start the first
+        // track of the shuffled order (not necessarily the first in view).
+        self.queue.shuffle = false;
+        self.queue.set_items(ids, None);
+        self.queue.set_shuffle(true);
         self.user.shuffle = true;
-        self.start_list(ids, 0, true);
+        self.queue.start();
+        self.play_current(self.queue.len().max(1));
     }
 
     fn start_list(&mut self, ids: Vec<String>, start: usize, shuffle: bool) {
@@ -945,7 +1048,7 @@ impl App {
             self.notice("Библиотека пуста — добавьте треки через sync", false);
             return;
         }
-        self.play_list(ids, 0);
+        self.play_list((*ids).clone(), 0);
     }
 
     fn next_manual(&mut self) {
@@ -1110,6 +1213,9 @@ impl App {
                 self.modal = Modal::None;
                 self.view = View::Playlist(id);
                 self.search.clear();
+                self.search_applied.clear();
+                self.search_edit_at = None;
+                self.invalidate_view_cache();
                 self.notice(format!("Плейлист «{name}» создан"), false);
                 self.dirty = true;
             }
@@ -1144,6 +1250,20 @@ impl App {
     }
 
     fn apply(&mut self, action: Action) {
+        let affects_view = matches!(
+            &action,
+            Action::ToggleLike(_)
+                | Action::SetSort(_)
+                | Action::ToggleSortDir
+                | Action::SetView(_)
+                | Action::NewPlaylist(_)
+                | Action::RenamePlaylist { .. }
+                | Action::DeletePlaylist(_)
+                | Action::AddToPlaylist { .. }
+                | Action::RemoveFromPlaylist { .. }
+                | Action::MovePlaylistTrack { .. }
+                | Action::ClearHistory
+        );
         match action {
             Action::PlayList { ids, start } => self.play_list(ids, start),
             Action::PlayListShuffled { ids } => self.play_list_shuffled(ids),
@@ -1194,6 +1314,8 @@ impl App {
             Action::SetView(view) => {
                 self.view = view;
                 self.search.clear();
+                self.search_applied.clear();
+                self.search_edit_at = None;
                 self.search_focused = false;
                 self.dirty = true;
             }
@@ -1274,6 +1396,9 @@ impl App {
                 self.dirty = true;
             }
             Action::ShowError(message) => self.notice(message, true),
+        }
+        if affects_view {
+            self.invalidate_view_cache();
         }
     }
 
@@ -1421,6 +1546,22 @@ impl eframe::App for App {
         }
 
         self.covers.poll(ctx);
+        // Debounce search filtering (180 ms) so typing does not re-filter and
+        // re-sort a 10k library on every keystroke.
+        const SEARCH_DEBOUNCE: Duration = Duration::from_millis(180);
+        if self.search != self.search_applied {
+            let elapsed = self
+                .search_edit_at
+                .map(|at| at.elapsed())
+                .unwrap_or(SEARCH_DEBOUNCE);
+            if elapsed >= SEARCH_DEBOUNCE {
+                self.search_applied = self.search.clone();
+                self.search_edit_at = None;
+                self.invalidate_view_cache();
+            } else {
+                ctx.request_repaint_after(SEARCH_DEBOUNCE - elapsed);
+            }
+        }
         self.poll_import_events();
         self.poll_ai_events();
         self.poll_stream_events();
@@ -1537,7 +1678,7 @@ impl eframe::App for App {
             || self.ai.searching
             || self.ai.web_loading
             || self.ai.checking
-            || self.ai.recs_external_loading
+            || self.ai.recs_loading
         {
             ctx.request_repaint_after(Duration::from_millis(80));
         } else if self.dirty {
@@ -1615,6 +1756,40 @@ mod tests {
             ids(sorted_tracks(refs(), SortKey::Duration, true)),
             ["a", "c", "b"]
         );
+    }
+
+    #[test]
+    fn handles_ten_thousand_tracks_quickly() {
+        let tracks: Vec<Track> = (0..10_000)
+            .map(|i| {
+                sample(
+                    &format!("t{i:05}"),
+                    &format!("Track {:05}", (i * 7919) % 10_000),
+                    &format!("Artist {}", (i * 104_729) % 997),
+                    (i % 400) as u32,
+                    i as i64,
+                )
+            })
+            .collect();
+        let started = Instant::now();
+        for key in [
+            SortKey::Title,
+            SortKey::Artist,
+            SortKey::AddedAt,
+            SortKey::Duration,
+        ] {
+            let refs: Vec<&Track> = tracks.iter().collect();
+            let sorted = sorted_tracks(refs, key, false);
+            assert_eq!(sorted.len(), 10_000);
+            let filtered = filter_refs(sorted, "track 00");
+            assert!(!filtered.is_empty());
+        }
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "sorting/filtering 10k tracks took {elapsed:?}"
+        );
+        eprintln!("10k sort+filter x4 took {elapsed:?}");
     }
 
     #[test]

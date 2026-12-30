@@ -23,6 +23,18 @@ link import, online streaming and optional AI features.
 - Playback of mp3, flac, ogg/vorbis, wav, m4a (AAC/ALAC), webm/opus, mkv with a
   custom streaming `symphonia` decoder, exact seek and lazy file reads.
 - Play/pause, next/prev, seek, volume, shuffle, repeat, crossfade, ReplayGain.
+- **Shuffle**: the “Shuffle” button in the library/playlist/favourites/history
+  shuffles the whole visible list, starts the first track of the shuffled queue
+  and enables shuffle mode. Next/Prev follow the shuffled order without repeats
+  until the list is exhausted; pressing it again (“Shuffled”) turns shuffle off,
+  keeps the current track and restores the source order. Works correctly with
+  repeat off/all/one; the state is shown in the mini player, full-screen view
+  and queue panel.
+- **Row click**: the whole track row is clickable in the library, favourites,
+  history, playlists, queue, search, recommendations and YouTube search — a
+  click plays that track (or toggles the current one), buttons inside the row
+  do not trigger the row, right-click opens the context menu, and playlist
+  drag-and-drop still works.
 - Mini player and full-screen view, dark/light/system theme, accents, UI scale.
 - MPRIS (Linux) / SMTC (Windows) and hotkeys
   (`Space`, `←`/`→`, `↑`/`↓`, `N`/`P`, `/`/`Ctrl+F`, `Esc`).
@@ -74,10 +86,21 @@ link import, online streaming and optional AI features.
 
 - Local shelves: “Because you listened to <artist>”, “Long time no listen”,
   “Mood”, “New for you”.
-- Signals: history, likes, playlists, categories, skips. History is never uploaded.
-- External requests are only `yt-dlp` searches for “New for you” (disable with
-  `external_enabled`). Cache `library/cache/recs.json`, freshness
-  `refresh_hours` (1–24 h, 6–12 recommended).
+- Online YouTube shelves: “Because you listened to <artist>”, “Similar to
+  <current track>” (radio), “Mood: <mood>”, “New for you”. The taste profile is
+  built locally (top artists, genres/moods from AI tags, top tracks); an update
+  sends 3–5 anonymous queries (`<artist> mix/similar`, `<genre> <mood> music`,
+  track radio) via `yt-dlp search` (`ytsearch10` flat-json). Candidates are
+  filtered (already in library, played within 24 h, <30 s / >15 min, duplicates)
+  and ranked by `0.5*content_sim + 0.3*popularity + 0.2*novelty`; cards show
+  cover, title, author and duration, click streams online, “Download” queues an
+  import.
+- Signals: history, likes, playlists, categories, skips. History and likes are
+  never uploaded.
+- Cache `library/cache/recs.json` (TTL `refresh_hours`, 6–12 h, default 6),
+  “Refresh” button, spinner with progress and “Cancel”, offline fallback with a
+  note (cached + local shelves), settings for on/off, external candidates, TTL
+  and reset. If `yt-dlp` is missing, a hint explains how to download it.
 
 **Settings and data**
 

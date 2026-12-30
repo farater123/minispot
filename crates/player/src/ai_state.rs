@@ -1,16 +1,20 @@
 //! Background AI jobs (categorisation and search) and their UI state.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::Arc;
 use std::thread;
 
 use eframe::egui::Context;
 use minispot_core::{
-    build_shelves, hour_of_day, shelves_to_cache, unix_now, AiCache, AiClient, AiConfig, AiError,
-    Candidate, CandidateSource, CategoriesStore, RecsCache, Shelf, Track,
+    build_local_shelves, hour_of_day, rank_external_candidates, shelves_to_cache, taste_profile,
+    unix_now, AiCache, AiClient, AiConfig, AiError, Candidate, CandidateSource, CategoriesStore,
+    Index, RecCandidate, RecsCache, Shelf, Track, UserData,
 };
 use minispot_importers::{
-    search_youtube, update_yt_dlp, yt_dlp_version, ImporterConfig, ResolvedTrack,
+    search_youtube, search_youtube_detailed, update_yt_dlp, yt_dlp_version, ImporterConfig,
+    ResolvedTrack,
 };
 
 use crate::app::App;
@@ -53,6 +57,15 @@ pub struct SearchOutcome {
     pub ai_failure: Option<AiFailure>,
 }
 
+/// Result of an online recommendations update.
+#[derive(Debug)]
+pub struct RecsOutcome {
+    /// External shelves with cached candidates.
+    pub shelves: Vec<Shelf>,
+    pub error: Option<String>,
+    pub cancelled: bool,
+}
+
 /// Messages from AI worker threads.
 #[derive(Debug)]
 pub enum AiEvent {
@@ -60,7 +73,12 @@ pub enum AiEvent {
     Searched(Result<SearchOutcome, AiFailure>),
     WebSearched(Result<(String, Vec<Candidate>), String>),
     ConnectionChecked(Result<String, AiFailure>),
-    RecsWebDone(Result<(String, Vec<Candidate>), String>),
+    RecsProgress {
+        done: usize,
+        total: usize,
+        title: String,
+    },
+    RecsDone(RecsOutcome),
     YtSearched(Result<(String, Vec<Candidate>), String>),
     YtVersion(Result<String, String>),
     YtUpdated(Result<String, String>),
@@ -97,10 +115,14 @@ pub struct AiState {
 
     // Recommendations screen.
     pub recs_shelves: Vec<Shelf>,
-    pub recs_external: Vec<Candidate>,
-    pub recs_external_loading: bool,
-    pub recs_external_query: String,
+    pub recs_loading: bool,
+    pub recs_progress: (usize, usize),
+    pub recs_progress_title: String,
+    pub recs_cancel: Option<Arc<AtomicBool>>,
     pub recs_error: Option<String>,
+    pub recs_offline: bool,
+    pub recs_offline_note: Option<String>,
+    pub recs_generated_at: i64,
     pub recs_initialized: bool,
 
     // "Искать в YouTube" screen and yt-dlp status.
@@ -469,34 +491,110 @@ pub fn spawn_yt_update(importer: ImporterConfig, tx: Sender<AiEvent>, ctx: Conte
     });
 }
 
-/// Spawn an anonymous yt-dlp search for external recommendation candidates.
-pub fn spawn_recs_web_search(
-    query: String,
+/// Spawn an online recommendations update: for every external shelf plan,
+/// search YouTube with yt-dlp (at most 5 queries, sequential -> never more
+/// than one yt-dlp process from this worker), filter/rank locally and return
+/// shelves with cached candidates. Only anonymous artist/genre/title queries
+/// leave the machine; history and likes are never sent.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_recs_online(
+    plan: Vec<Shelf>,
+    library: Index,
+    user: UserData,
+    categories: CategoriesStore,
     importer: ImporterConfig,
+    cancel: Arc<AtomicBool>,
     tx: Sender<AiEvent>,
     ctx: Context,
 ) {
     thread::spawn(move || {
-        let result = search_youtube(&query, 8, &importer)
-            .map(|tracks| {
-                let candidates = tracks
-                    .into_iter()
-                    .map(|track| Candidate {
-                        track_id: None,
-                        title: track.title.clone(),
-                        artist: track.display_artist().to_string(),
-                        album: None,
-                        duration: track.duration,
-                        source: CandidateSource::Youtube,
-                        url: Some(track.source_url.clone()),
-                        query: Some(query.clone()),
-                        score: 50.0,
-                    })
-                    .collect::<Vec<_>>();
-                (query, candidates)
-            })
-            .map_err(|err| format!("{err:#}"));
-        let _ = tx.send(AiEvent::RecsWebDone(result));
+        let now = unix_now();
+        let profile = taste_profile(&library, &user, &categories, now);
+        let total: usize = plan.iter().map(|shelf| shelf.queries.len()).sum();
+        let mut done = 0usize;
+        let mut shelves: Vec<Shelf> = Vec::new();
+        let mut error: Option<String> = None;
+        let mut cancelled = false;
+        // Keep the online update compact: at most 20 candidates in total.
+        const MAX_TOTAL_CANDIDATES: usize = 20;
+        let mut total_candidates = 0usize;
+
+        'outer: for shelf in plan {
+            let mut result_shelf = Shelf {
+                title: shelf.title.clone(),
+                track_ids: Vec::new(),
+                external: true,
+                queries: shelf.queries.clone(),
+                candidates: Vec::new(),
+            };
+            for query in &shelf.queries {
+                if cancel.load(Ordering::SeqCst) {
+                    cancelled = true;
+                    break 'outer;
+                }
+                let _ = tx.send(AiEvent::RecsProgress {
+                    done,
+                    total,
+                    title: query.clone(),
+                });
+                ctx.request_repaint();
+                match search_youtube_detailed(query, 10, &importer) {
+                    Ok(results) => {
+                        let raw: Vec<RecCandidate> = results
+                            .into_iter()
+                            .map(|(track, view_count)| RecCandidate {
+                                title: track.title.clone(),
+                                artist: track.display_artist().to_string(),
+                                url: track.source_url.clone(),
+                                duration: track.duration,
+                                thumbnail_url: track.thumbnail_url.clone(),
+                                view_count,
+                                query: query.clone(),
+                                score: 0.0,
+                            })
+                            .collect();
+                        let ranked = rank_external_candidates(
+                            raw, query, &library, &user, &profile, now, 10,
+                        );
+                        for candidate in ranked {
+                            if result_shelf.candidates.len() >= 8
+                                || total_candidates >= MAX_TOTAL_CANDIDATES
+                            {
+                                break;
+                            }
+                            let duplicate = result_shelf.candidates.iter().any(|existing| {
+                                existing.url == candidate.url
+                                    || (existing.title.eq_ignore_ascii_case(&candidate.title)
+                                        && existing.artist.eq_ignore_ascii_case(&candidate.artist))
+                            });
+                            if !duplicate {
+                                result_shelf.candidates.push(candidate);
+                                total_candidates += 1;
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        error = Some(format!("{err:#}"));
+                        break 'outer;
+                    }
+                }
+                done += 1;
+                let _ = tx.send(AiEvent::RecsProgress {
+                    done,
+                    total,
+                    title: query.clone(),
+                });
+                ctx.request_repaint();
+            }
+            if !result_shelf.candidates.is_empty() {
+                shelves.push(result_shelf);
+            }
+        }
+        let _ = tx.send(AiEvent::RecsDone(RecsOutcome {
+            shelves,
+            error,
+            cancelled,
+        }));
         ctx.request_repaint();
     });
 }
@@ -552,6 +650,23 @@ pub fn spawn_web_search(
         let _ = tx.send(AiEvent::WebSearched(result));
         ctx.request_repaint();
     });
+}
+
+/// Convert an online recommendation candidate into a resolved track ready
+/// for the import queue.
+pub fn resolved_from_rec_candidate(candidate: &RecCandidate) -> ResolvedTrack {
+    let query = candidate.query.trim();
+    ResolvedTrack {
+        source: "youtube".into(),
+        source_url: candidate.url.clone(),
+        title: candidate.title.clone(),
+        artist: candidate.artist.clone(),
+        album: None,
+        duration: candidate.duration,
+        thumbnail_url: candidate.thumbnail_url.clone(),
+        match_query: (!query.is_empty()).then(|| query.to_string()),
+        entries: Vec::new(),
+    }
 }
 
 /// Convert a YouTube candidate into a resolved track ready for the import queue.
@@ -638,68 +753,115 @@ impl App {
     }
 
     /// Build/refresh recommendation shelves (from the 6–12 h cache unless
-    /// `force`) and kick off an external yt-dlp search for the first query.
+    /// `force`) and kick off online YouTube candidates via yt-dlp.
     pub fn refresh_recommendations(&mut self, force: bool) {
         self.ai.recs_initialized = true;
         self.ai.recs_error = None;
         if !self.config.recommendations.enabled {
+            self.cancel_recommendations();
             self.ai.recs_shelves.clear();
-            self.ai.recs_external.clear();
+            self.ai.recs_loading = false;
+            self.ai.recs_offline = false;
             return;
+        }
+        if self.ai.recs_loading {
+            if !force {
+                return;
+            }
+            self.cancel_recommendations();
         }
         let now = unix_now();
         let cache_path = self.library.root().join("cache").join("recs.json");
         let cache = RecsCache::load(&cache_path);
-        let shelves = if !force && cache.is_fresh(now, self.config.recommendations.refresh_hours) {
-            cache.shelves
-        } else {
-            let shelves = build_shelves(
-                &self.config.recommendations,
+        if !force && cache.is_fresh(now, self.config.recommendations.refresh_hours) {
+            self.ai.recs_shelves = cache.shelves;
+            self.ai.recs_generated_at = cache.generated_at;
+            self.ai.recs_offline = false;
+            self.ai.recs_offline_note = None;
+            self.ai.recs_loading = false;
+            return;
+        }
+
+        let hour = hour_of_day(now);
+        let mut local = build_local_shelves(
+            self.library.index(),
+            &self.user,
+            &self.categories,
+            now,
+            hour,
+        );
+        let external_plan = if self.config.recommendations.external_enabled {
+            minispot_core::build_external_shelves(
                 self.library.index(),
                 &self.user,
                 &self.categories,
+                self.current_id.as_deref(),
                 now,
-                hour_of_day(now),
-            );
-            let new_cache = shelves_to_cache(shelves.clone(), now);
+                hour,
+            )
+        } else {
+            Vec::new()
+        };
+
+        // Keep stale cached external shelves as an offline fallback while the
+        // new update is loading (or if the network/yt-dlp is unavailable).
+        let cached_external: Vec<Shelf> = cache
+            .shelves
+            .iter()
+            .filter(|shelf| shelf.external && !shelf.candidates.is_empty())
+            .cloned()
+            .collect();
+        self.ai.recs_generated_at = cache.generated_at;
+        self.ai.recs_offline = false;
+        self.ai.recs_offline_note = None;
+
+        if external_plan.is_empty() {
+            // No profile signals or external candidates disabled.
+            self.ai.recs_shelves = local.clone();
+            let new_cache = shelves_to_cache(local, now);
             if let Err(err) = new_cache.save(&cache_path) {
                 log::warn!("не удалось сохранить cache/recs.json: {err}");
             }
-            shelves
-        };
-        self.ai.recs_shelves = shelves;
-        self.ai.recs_external.clear();
-        let query = self
-            .ai
-            .recs_shelves
-            .iter()
-            .find(|shelf| shelf.external)
-            .and_then(|shelf| shelf.queries.first().cloned());
-        if let Some(query) = query {
-            if self.config.recommendations.external_enabled {
-                self.start_recs_external(query);
-            }
-        }
-    }
-
-    /// Run the yt-dlp search for an external recommendation shelf.
-    pub fn start_recs_external(&mut self, query: String) {
-        let query = query.trim().to_string();
-        if query.is_empty() || self.ai.recs_external_loading {
             return;
         }
-        self.ai.recs_external_loading = true;
-        self.ai.recs_external_query = query.clone();
+
+        local.extend(cached_external);
+        self.ai.recs_shelves = local;
+
+        let total: usize = external_plan.iter().map(|s| s.queries.len()).sum();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.ai.recs_loading = true;
+        self.ai.recs_progress = (0, total);
+        self.ai.recs_progress_title = String::new();
+        self.ai.recs_cancel = Some(Arc::clone(&cancel));
         let importer = ImporterConfig::from_import_config(&self.config.import);
-        spawn_recs_web_search(query, importer, self.ai_tx.clone(), self.ctx.clone());
+        spawn_recs_online(
+            external_plan,
+            self.library.index().clone(),
+            self.user.clone(),
+            self.categories.clone(),
+            importer,
+            cancel,
+            self.ai_tx.clone(),
+            self.ctx.clone(),
+        );
+    }
+
+    /// Cancel an in-flight online recommendations update.
+    pub fn cancel_recommendations(&mut self) {
+        if let Some(flag) = &self.ai.recs_cancel {
+            flag.store(true, Ordering::SeqCst);
+        }
     }
 
     /// Drop the recommendations cache and rebuild shelves.
     pub fn reset_recommendations(&mut self) {
+        self.cancel_recommendations();
         let cache_path = self.library.root().join("cache").join("recs.json");
         let _ = std::fs::remove_file(&cache_path);
         self.ai.recs_shelves.clear();
-        self.ai.recs_external.clear();
+        self.ai.recs_loading = false;
+        self.ai.recs_offline = false;
         self.ai.recs_initialized = false;
         self.refresh_recommendations(true);
         self.notice("Рекомендации пересобраны", false);
@@ -1016,16 +1178,43 @@ impl App {
                 }
                 self.ai.yt_download_result = Some(result);
             }
-            AiEvent::RecsWebDone(result) => {
-                self.ai.recs_external_loading = false;
-                match result {
-                    Ok((_query, candidates)) => {
-                        self.ai.recs_external = candidates;
-                        self.ai.recs_error = None;
-                    }
-                    Err(err) => {
-                        self.ai.recs_error = Some(err);
-                    }
+            AiEvent::RecsProgress { done, total, title } => {
+                self.ai.recs_progress = (done, total);
+                self.ai.recs_progress_title = title;
+            }
+            AiEvent::RecsDone(outcome) => {
+                self.ai.recs_loading = false;
+                self.ai.recs_cancel = None;
+                if outcome.cancelled {
+                    return;
+                }
+                if let Some(error) = outcome.error {
+                    self.ai.recs_error = Some(error);
+                    self.ai.recs_offline = true;
+                    self.ai.recs_offline_note = Some(
+                        "Офлайн: показаны сохранённые рекомендации и полки из библиотеки"
+                            .to_string(),
+                    );
+                    return;
+                }
+                self.ai.recs_error = None;
+                self.ai.recs_offline = false;
+                self.ai.recs_offline_note = None;
+                let mut merged: Vec<Shelf> = self
+                    .ai
+                    .recs_shelves
+                    .iter()
+                    .filter(|shelf| !shelf.external)
+                    .cloned()
+                    .collect();
+                merged.extend(outcome.shelves);
+                self.ai.recs_shelves = merged.clone();
+                let now = unix_now();
+                self.ai.recs_generated_at = now;
+                let cache_path = self.library.root().join("cache").join("recs.json");
+                let new_cache = shelves_to_cache(merged, now);
+                if let Err(err) = new_cache.save(&cache_path) {
+                    log::warn!("не удалось сохранить cache/recs.json: {err}");
                 }
             }
             AiEvent::ConnectionChecked(result) => {

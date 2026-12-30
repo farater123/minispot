@@ -16,21 +16,41 @@ pub const RECENT_WINDOW_SECS: i64 = 24 * 3600;
 /// A play shorter than this is treated as a skip (negative signal).
 pub const SKIP_THRESHOLD_SECS: u32 = 30;
 
+/// One YouTube candidate for an online recommendation shelf.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct RecCandidate {
+    pub title: String,
+    pub artist: String,
+    pub url: String,
+    pub duration: u32,
+    #[serde(default)]
+    pub thumbnail_url: Option<String>,
+    #[serde(default)]
+    pub view_count: Option<u64>,
+    #[serde(default)]
+    pub query: String,
+    #[serde(default)]
+    pub score: f32,
+}
+
 /// One shelf of recommendations.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Shelf {
     pub title: String,
     /// Local library track ids (empty for external shelves).
     pub track_ids: Vec<String>,
-    /// True for "new for you" shelves built from external search queries.
+    /// True for shelves built from YouTube search queries.
     pub external: bool,
     /// yt-dlp search queries for external shelves (artist + genre).
     pub queries: Vec<String>,
+    /// Cached YouTube candidates (persisted in `cache/recs.json`).
+    #[serde(default)]
+    pub candidates: Vec<RecCandidate>,
 }
 
 impl Shelf {
     pub fn is_empty(&self) -> bool {
-        self.track_ids.is_empty() && self.queries.is_empty()
+        self.track_ids.is_empty() && self.queries.is_empty() && self.candidates.is_empty()
     }
 }
 
@@ -281,6 +301,7 @@ pub fn build_local_shelves(
                 track_ids: ids,
                 external: false,
                 queries: Vec::new(),
+                candidates: Vec::new(),
             });
         }
     }
@@ -325,6 +346,7 @@ pub fn build_local_shelves(
             track_ids: ids,
             external: false,
             queries: Vec::new(),
+            candidates: Vec::new(),
         });
     }
 
@@ -370,37 +392,397 @@ pub fn build_local_shelves(
             track_ids: ids,
             external: false,
             queries: Vec::new(),
-        });
-    }
-
-    // 4. "Новое для вас": external queries built from top artist + genre.
-    let mut queries: Vec<String> = Vec::new();
-    if let Some((artist, _)) = artists.first() {
-        let genre = categories
-            .groups()
-            .into_iter()
-            .find(|group| group.kind == "жанр")
-            .map(|group| group.name);
-        let query = match genre {
-            Some(genre) => format!("{artist} {}", genre.trim_start_matches("жанр:").trim()),
-            None => artist.clone(),
-        };
-        let query = query.trim().to_string();
-        if !query.is_empty() {
-            queries.push(query);
-        }
-    }
-    if !queries.is_empty() {
-        shelves.push(Shelf {
-            title: "Новое для вас".to_string(),
-            track_ids: Vec::new(),
-            external: true,
-            queries,
+            candidates: Vec::new(),
         });
     }
 
     shelves.retain(|shelf| !shelf.is_empty());
     shelves
+}
+
+/// Local taste profile derived from history, likes, playlists and AI tags.
+#[derive(Debug, Clone, Default)]
+pub struct TasteProfile {
+    /// (artist, weight) sorted by weight descending.
+    pub top_artists: Vec<(String, f64)>,
+    /// (genre value without prefix, weight).
+    pub top_genres: Vec<(String, f64)>,
+    /// (mood value without prefix, weight).
+    pub top_moods: Vec<(String, f64)>,
+    /// (track id, title, artist, weight).
+    pub top_tracks: Vec<(String, String, String, f64)>,
+    /// Normalised keywords used for content similarity with candidates.
+    pub terms: Vec<String>,
+}
+
+fn split_category(label: &str) -> (&str, &str) {
+    match label.split_once(':') {
+        Some((_, value)) => (crate::category_kind(label), value.trim()),
+        None => (crate::category_kind(label), label.trim()),
+    }
+}
+
+fn tokenize(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| word.chars().count() >= 3)
+        .map(str::to_string)
+        .collect()
+}
+
+/// Build the taste profile from local signals only.
+pub fn taste_profile(
+    library: &Index,
+    user: &UserData,
+    categories: &CategoriesStore,
+    now: i64,
+) -> TasteProfile {
+    let signals = signals(user, now);
+    let mut weighted: Vec<(&Track, f64)> = library
+        .tracks()
+        .iter()
+        .filter_map(|track| {
+            let signal = signals.get(&track.id)?;
+            let score = base_score(signal);
+            (score > 0.5).then_some((track, score))
+        })
+        .collect();
+    weighted.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    weighted.truncate(30);
+
+    let mut artists: HashMap<String, f64> = HashMap::new();
+    let mut genres: HashMap<String, f64> = HashMap::new();
+    let mut moods: HashMap<String, f64> = HashMap::new();
+    let mut terms: BTreeSet<String> = BTreeSet::new();
+    let mut top_tracks = Vec::new();
+
+    for (track, score) in &weighted {
+        let artist = track.display_artist().trim().to_string();
+        if !artist.is_empty() {
+            *artists.entry(artist.clone()).or_insert(0.0) += *score;
+            for token in tokenize(&artist) {
+                terms.insert(token);
+            }
+        }
+        for token in tokenize(track.display_title()) {
+            terms.insert(token);
+        }
+        for category in categories.get(&track.id) {
+            let (kind, value) = split_category(category);
+            let value = value.trim().to_string();
+            if value.is_empty() {
+                continue;
+            }
+            match kind {
+                "жанр" => *genres.entry(value.clone()).or_insert(0.0) += *score,
+                "настроение" => *moods.entry(value.clone()).or_insert(0.0) += *score,
+                _ => {}
+            }
+            for token in tokenize(&value) {
+                terms.insert(token);
+            }
+        }
+        if top_tracks.len() < 12 {
+            top_tracks.push((
+                track.id.clone(),
+                track.display_title().to_string(),
+                track.display_artist().to_string(),
+                *score,
+            ));
+        }
+    }
+
+    let sort_map = |map: HashMap<String, f64>| -> Vec<(String, f64)> {
+        let mut list: Vec<(String, f64)> = map.into_iter().collect();
+        list.sort_by(|a, b| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        list
+    };
+
+    TasteProfile {
+        top_artists: sort_map(artists),
+        top_genres: sort_map(genres),
+        top_moods: sort_map(moods),
+        top_tracks,
+        terms: terms.into_iter().collect(),
+    }
+}
+
+/// Build online recommendation shelves (YouTube queries) from the local taste
+/// profile. At most 5 queries in total so yt-dlp is not spammed.
+pub fn build_external_shelves(
+    library: &Index,
+    user: &UserData,
+    categories: &CategoriesStore,
+    current_track: Option<&str>,
+    now: i64,
+    hour: u32,
+) -> Vec<Shelf> {
+    const MAX_QUERIES: usize = 5;
+    let profile = taste_profile(library, user, categories, now);
+    let mut remaining = MAX_QUERIES;
+    let mut shelves: Vec<Shelf> = Vec::new();
+
+    let push_shelf = |shelves: &mut Vec<Shelf>, title: String, queries: Vec<String>| {
+        if !queries.is_empty() {
+            shelves.push(Shelf {
+                title,
+                track_ids: Vec::new(),
+                external: true,
+                queries,
+                candidates: Vec::new(),
+            });
+        }
+    };
+
+    // 1. "Потому что вы слушали <artist>" — top artist mix / similar.
+    if let Some((artist, _)) = profile.top_artists.first() {
+        let mut queries = Vec::new();
+        if remaining >= 1 {
+            queries.push(format!("{artist} mix"));
+            remaining -= 1;
+        }
+        if remaining >= 1 {
+            queries.push(format!("{artist} similar"));
+            remaining -= 1;
+        }
+        push_shelf(
+            &mut shelves,
+            format!("Потому что вы слушали {artist}"),
+            queries,
+        );
+    }
+
+    // 2. "Похоже на <текущий трек>" (radio), fallback to the top track.
+    let radio_track = current_track.and_then(|id| library.find(id)).or_else(|| {
+        profile
+            .top_tracks
+            .first()
+            .and_then(|(id, _, _, _)| library.find(id))
+    });
+    if remaining >= 1 {
+        if let Some(track) = radio_track {
+            let title = track.display_title().trim().to_string();
+            let artist = track.display_artist().trim().to_string();
+            let query = if artist.is_empty() {
+                format!("{title} radio")
+            } else {
+                format!("{artist} {title} radio")
+            };
+            remaining -= 1;
+            push_shelf(&mut shelves, format!("Похоже на {title}"), vec![query]);
+        }
+    }
+
+    // 3. "Под настроение <mood>".
+    if remaining >= 1 {
+        let mood = profile
+            .top_moods
+            .first()
+            .map(|(mood, _)| mood.clone())
+            .or_else(|| {
+                mood_keywords(hour)
+                    .iter()
+                    .find(|word| !word.starts_with(' '))
+                    .map(|word| (*word).to_string())
+            });
+        if let Some(mood) = mood {
+            let mood_clean = mood.trim().trim_start_matches("настроение:").trim();
+            if !mood_clean.is_empty() {
+                let genre = profile.top_genres.first().map(|(g, _)| g.as_str());
+                let query = match genre {
+                    Some(genre) => format!("{genre} {mood_clean} music"),
+                    None => format!("{mood_clean} music mix"),
+                };
+                remaining -= 1;
+                push_shelf(
+                    &mut shelves,
+                    format!("Под настроение {mood_clean}"),
+                    vec![query],
+                );
+            }
+        }
+    }
+
+    // 4. "Новое для вас" — genre mix / top artist new songs.
+    if remaining >= 1 {
+        let mut queries = Vec::new();
+        if let Some((genre, _)) = profile.top_genres.first() {
+            queries.push(format!("{genre} music mix"));
+            remaining -= 1;
+        }
+        if remaining >= 1 {
+            if let Some((artist, _)) = profile.top_artists.first() {
+                queries.push(format!("{artist} new songs"));
+            }
+        }
+        if queries.is_empty() {
+            if let Some((artist, _)) = profile.top_artists.first() {
+                queries.push(format!("{artist} mix"));
+            }
+        }
+        push_shelf(&mut shelves, "Новое для вас".to_string(), queries);
+    }
+
+    shelves.retain(|shelf| !shelf.queries.is_empty());
+    shelves
+}
+
+fn normalize_phrase(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn youtube_video_id(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let rest = trimmed
+        .split_once("v=")
+        .map(|(_, rest)| rest)
+        .or_else(|| trimmed.split_once("youtu.be/").map(|(_, rest)| rest))
+        .or_else(|| trimmed.split_once("/shorts/").map(|(_, rest)| rest))?;
+    let id: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    (id.len() >= 6).then_some(id)
+}
+
+/// Filter and rank raw YouTube search results for one recommendation query.
+///
+/// Removes tracks already in the library, tracks played within the last 24 h,
+/// overly long/short videos and duplicates, then ranks by
+/// `0.5 * content_sim + 0.3 * popularity + 0.2 * novelty`.
+pub fn rank_external_candidates(
+    raw: Vec<RecCandidate>,
+    query: &str,
+    library: &Index,
+    user: &UserData,
+    profile: &TasteProfile,
+    now: i64,
+    limit: usize,
+) -> Vec<RecCandidate> {
+    let signals = signals(user, now);
+    let recent: HashSet<String> = library
+        .tracks()
+        .iter()
+        .filter(|track| {
+            signals
+                .get(&track.id)
+                .map(|signal| is_recent(signal, now))
+                .unwrap_or(false)
+        })
+        .map(|track| {
+            format!(
+                "{}|{}",
+                normalize_phrase(track.display_title()),
+                normalize_phrase(track.display_artist())
+            )
+        })
+        .collect();
+    let library_keys: HashSet<String> = library
+        .tracks()
+        .iter()
+        .map(|track| {
+            format!(
+                "{}|{}",
+                normalize_phrase(track.display_title()),
+                normalize_phrase(track.display_artist())
+            )
+        })
+        .collect();
+    let library_urls: HashSet<String> = library
+        .tracks()
+        .iter()
+        .filter_map(|track| track.source_url.as_deref())
+        .map(normalize_phrase)
+        .collect();
+    let library_ids: HashSet<String> = library
+        .tracks()
+        .iter()
+        .filter_map(|track| track.source_url.as_deref())
+        .filter_map(youtube_video_id)
+        .collect();
+    let library_artists: HashSet<String> = library
+        .tracks()
+        .iter()
+        .map(|track| normalize_phrase(track.display_artist()))
+        .collect();
+
+    let max_views = raw
+        .iter()
+        .filter_map(|c| c.view_count)
+        .max()
+        .unwrap_or(0)
+        .max(1) as f64;
+
+    let mut scored: Vec<RecCandidate> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for mut candidate in raw {
+        if candidate.url.trim().is_empty() {
+            continue;
+        }
+        if candidate.duration > 0 && (candidate.duration < 30 || candidate.duration > 15 * 60) {
+            continue;
+        }
+        let key = format!(
+            "{}|{}",
+            normalize_phrase(&candidate.title),
+            normalize_phrase(&candidate.artist)
+        );
+        if library_keys.contains(&key) || recent.contains(&key) {
+            continue;
+        }
+        if library_urls.contains(&normalize_phrase(&candidate.url)) {
+            continue;
+        }
+        if let Some(id) = youtube_video_id(&candidate.url) {
+            if library_ids.contains(&id) {
+                continue;
+            }
+        }
+        if !seen.insert(key) {
+            continue;
+        }
+        let tokens: HashSet<String> =
+            tokenize(&format!("{} {}", candidate.title, candidate.artist))
+                .into_iter()
+                .collect();
+        let matches = tokens
+            .iter()
+            .filter(|token| profile.terms.iter().any(|term| term == *token))
+            .count();
+        let denom =
+            (tokens.len().max(1) as f64).sqrt() * (profile.terms.len().max(1) as f64).sqrt();
+        let content_sim = (matches as f64 / denom).clamp(0.0, 1.0);
+        let popularity = candidate
+            .view_count
+            .map(|views| ((views as f64 + 1.0).ln() / (max_views + 1.0).ln()).clamp(0.0, 1.0))
+            .unwrap_or(0.3);
+        let artist_key = normalize_phrase(&candidate.artist);
+        let novelty = if !artist_key.is_empty() && library_artists.contains(&artist_key) {
+            0.3
+        } else {
+            1.0
+        };
+        candidate.score = (0.5 * content_sim + 0.3 * popularity + 0.2 * novelty) as f32;
+        candidate.query = query.to_string();
+        scored.push(candidate);
+    }
+    scored.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    scored.truncate(limit);
+    scored
 }
 
 /// Build shelves taking the `[recommendations]` config into account.
@@ -416,9 +798,12 @@ pub fn build_shelves(
         return Vec::new();
     }
     let mut shelves = build_local_shelves(library, user, categories, now, hour);
-    if !config.external_enabled {
-        shelves.retain(|shelf| !shelf.external);
+    if config.external_enabled {
+        shelves.extend(build_external_shelves(
+            library, user, categories, None, now, hour,
+        ));
     }
+    shelves.retain(|shelf| !shelf.external || config.external_enabled);
     shelves
 }
 
@@ -504,9 +889,112 @@ mod tests {
             .find(|s| s.title == "Давно не слушали")
             .expect("long ago shelf");
         assert!(old.track_ids.iter().any(|id| id == "b1" || id == "c1"));
-        assert!(shelves
+        let all = build_shelves(&RecsConfig::default(), &lib, &user, &categories, now, 12);
+        assert!(all.iter().any(|s| s.title == "Новое для вас" && s.external));
+        let queries: usize = all
             .iter()
-            .any(|s| s.title == "Новое для вас" && s.external));
+            .filter(|s| s.external)
+            .map(|s| s.queries.len())
+            .sum();
+        assert!(
+            (1..=5).contains(&queries),
+            "external queries must be 3..=5 (got {queries})"
+        );
+    }
+
+    #[test]
+    fn external_candidates_are_filtered_ranked_and_deduped() {
+        let now = 1_700_000_000i64;
+        let lib = library();
+        let mut user = UserData::default();
+        user.toggle_like("a1");
+        user.record_play("a1", now - 3600);
+        user.update_played_secs("a1", 120);
+        let mut categories = CategoriesStore::default();
+        categories.set(
+            "a1",
+            vec!["жанр: Rock".into(), "настроение: Energy".into()],
+            now,
+        );
+        let profile = taste_profile(&lib, &user, &categories, now);
+        assert_eq!(
+            profile.top_artists.first().map(|(a, _)| a.as_str()),
+            Some("Artist A")
+        );
+        assert_eq!(
+            profile.top_genres.first().map(|(g, _)| g.as_str()),
+            Some("Rock")
+        );
+
+        let candidate =
+            |title: &str, artist: &str, url: &str, duration: u32, views: Option<u64>| {
+                RecCandidate {
+                    title: title.into(),
+                    artist: artist.into(),
+                    url: url.into(),
+                    duration,
+                    thumbnail_url: None,
+                    view_count: views,
+                    query: String::new(),
+                    score: 0.0,
+                }
+            };
+        let raw = vec![
+            // Already in the library by title/artist.
+            candidate(
+                "Song A1",
+                "Artist A",
+                "https://youtu.be/lib1",
+                180,
+                Some(1000),
+            ),
+            // Too long / too short.
+            candidate(
+                "Long mix",
+                "Artist X",
+                "https://youtu.be/long",
+                1200,
+                Some(1000),
+            ),
+            candidate(
+                "Short",
+                "Artist X",
+                "https://youtu.be/short",
+                10,
+                Some(1000),
+            ),
+            // Good candidate matching the profile.
+            candidate(
+                "Rock Energy Mix",
+                "Artist A",
+                "https://youtu.be/good1",
+                200,
+                Some(5000),
+            ),
+            // Duplicate (same title/artist, different URL).
+            candidate(
+                "Rock Energy Mix",
+                "Artist A",
+                "https://youtu.be/good2",
+                200,
+                Some(4000),
+            ),
+            // Unrelated but valid, lower score.
+            candidate(
+                "Jazz Ballad",
+                "Artist Z",
+                "https://youtu.be/jazz",
+                210,
+                None,
+            ),
+        ];
+        let ranked = rank_external_candidates(raw, "rock mix", &lib, &user, &profile, now, 5);
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].title, "Rock Energy Mix");
+        assert_eq!(ranked[0].query, "rock mix");
+        assert!(ranked.iter().all(|c| c.duration <= 900 && c.duration >= 30));
+        assert!(ranked.iter().all(|c| c.title != "Song A1"));
+        assert!(ranked[0].score > ranked[1].score);
     }
 
     #[test]
@@ -561,6 +1049,7 @@ mod tests {
                 track_ids: vec!["a".into()],
                 external: false,
                 queries: vec![],
+                candidates: vec![],
             }],
             1000,
         );

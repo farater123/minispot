@@ -1,7 +1,7 @@
 ; NSIS installer for minispot (Windows x64). Used for cross-built local
 ; installers on Linux; CI on Windows uses scripts/minispot.iss (Inno Setup).
 !ifndef VERSION
-  !define VERSION "0.1.0"
+  !define VERSION "1.1.0"
 !endif
 !ifndef SOURCEDIR
   !define SOURCEDIR "../dist/minispot-${VERSION}-windows-x64"

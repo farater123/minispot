@@ -576,6 +576,7 @@ impl App {
                             }
                             if let Some(name) = playlist.as_deref() {
                                 self.add_track_to_named_playlist(name, &existing_id);
+                                self.invalidate_view_cache();
                             }
                             self.import.jobs[index].status =
                                 JobStatus::Skipped(format!("уже в библиотеке: {existing_title}"));
@@ -595,6 +596,7 @@ impl App {
                             if let Some(name) = playlist.as_deref() {
                                 self.add_track_to_named_playlist(name, &track_id);
                             }
+                            self.invalidate_view_cache();
                             self.import.jobs[index].status = JobStatus::Done;
                             info!("импортирован трек: {label}");
                             self.dirty = true;

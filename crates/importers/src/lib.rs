@@ -255,6 +255,17 @@ pub fn search_youtube(
     yt.search(query, limit.clamp(1, 10))
 }
 
+/// YouTube search returning `(track, view_count)` pairs for ranking online
+/// recommendations.
+pub fn search_youtube_detailed(
+    query: &str,
+    limit: usize,
+    config: &ImporterConfig,
+) -> Result<Vec<(ResolvedTrack, Option<u64>)>> {
+    let yt = YtDlp::new(config);
+    yt.search_detailed(query, limit.clamp(1, 10))
+}
+
 /// Check that yt-dlp is runnable and return its version string.
 pub fn yt_dlp_version(config: &ImporterConfig) -> Result<String, String> {
     YtDlp::new(config).check_available()

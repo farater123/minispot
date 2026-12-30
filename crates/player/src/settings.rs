@@ -256,6 +256,7 @@ impl App {
                 let removed = self
                     .user
                     .prune_missing(|id| self.library.track(id).is_some());
+                self.invalidate_view_cache();
                 self.dirty = true;
                 self.persist();
                 self.notice(
@@ -291,7 +292,6 @@ impl App {
                 self.settings = SettingsDraft::from_config(&self.config, &self.user);
                 if !self.config.recommendations.enabled {
                     self.ai.recs_shelves.clear();
-                    self.ai.recs_external.clear();
                 } else {
                     self.ai.recs_initialized = false;
                 }
@@ -339,6 +339,7 @@ impl App {
                         self.stop_playback_for_rebuild();
                     }
                 }
+                self.invalidate_view_cache();
                 self.dirty = true;
                 self.persist();
                 self.notice(
@@ -406,6 +407,7 @@ impl App {
                 self.queue.shuffle = self.user.shuffle;
                 self.queue.repeat = self.user.repeat;
                 self.queue.set_items(self.user.queue.clone(), None);
+                self.invalidate_view_cache();
                 self.theme_dirty = true;
                 self.dirty = true;
                 self.persist();

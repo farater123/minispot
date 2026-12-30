@@ -35,8 +35,9 @@ pub use library::{Index, Library};
 pub use playlist::Playlist;
 pub use queue::{PlayQueue, QueueChange, RepeatMode};
 pub use recommendations::{
-    build_local_shelves, build_shelves, hour_of_day, shelves_to_cache, RecsCache, Shelf,
-    RECENT_WINDOW_SECS,
+    build_external_shelves, build_local_shelves, build_shelves, hour_of_day,
+    rank_external_candidates, shelves_to_cache, taste_profile, RecCandidate, RecsCache, Shelf,
+    TasteProfile, RECENT_WINDOW_SECS,
 };
 pub use search::{filter_tracks, fuzzy_score, search_tracks, sort_tracks, track_match_score};
 pub use storage::{read_json, write_json_atomic};

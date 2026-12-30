@@ -1,7 +1,7 @@
 ; Inno Setup script for minispot (Windows x64).
-; Build with: ISCC.exe /DVersion=0.1.0 /DSourceDir=dist\minispot-0.1.0-windows-x64 scripts\minispot.iss
+; Build with: ISCC.exe /DVersion=1.1.0 /DSourceDir=dist\minispot-1.1.0-windows-x64 scripts\minispot.iss
 #ifndef Version
-  #define Version "0.1.0"
+  #define Version "1.1.0"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\minispot-" + Version + "-windows-x64"

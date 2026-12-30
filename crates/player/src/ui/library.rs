@@ -1,5 +1,7 @@
 //! Central content area: library, favourites, history and playlists.
 
+use std::sync::Arc;
+
 use eframe::egui::{
     pos2, vec2, Align, ComboBox, Context, CursorIcon, FontId, Frame, Key, Layout, Margin, Rect,
     Response, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui, UiBuilder,
@@ -35,7 +37,9 @@ pub fn show(app: &mut App, ctx: &Context, actions: &mut Vec<Action>) {
             bottom: 10.0,
         }))
         .show(ctx, |ui| {
-            let (title, subtitle, total_in_view) = header_texts(app, &view);
+            let ids = app.view_ids();
+            let total_in_view = app.view_total();
+            let (title, subtitle) = header_texts(app, &view, ids.len(), total_in_view);
             let playlist_id = match &view {
                 View::Playlist(id) => Some(id.clone()),
                 _ => None,
@@ -130,9 +134,8 @@ pub fn show(app: &mut App, ctx: &Context, actions: &mut Vec<Action>) {
 
             ui.add_space(8.0);
 
-            // Track ids currently listed (honours search + sort + view).
-            let ids: Vec<String> = app.view_ids();
-            let filter_active = !app.search.trim().is_empty();
+            // Track ids currently listed (honours debounced search + sort + view).
+            let filter_active = !app.search_applied.trim().is_empty();
 
             // Row 2: action buttons on the left, sort controls on the right.
             ui.horizontal(|ui| {
@@ -145,18 +148,27 @@ pub fn show(app: &mut App, ctx: &Context, actions: &mut Vec<Action>) {
                         ));
                     } else {
                         actions.push(Action::PlayList {
-                            ids: ids.clone(),
+                            ids: (*ids).clone(),
                             start: 0,
                         });
                     }
                 }
-                if ui::secondary_button(ui, "Перемешать", &palette).clicked() {
-                    if ids.is_empty() {
+                let shuffle_label = if app.queue.shuffle {
+                    "Перемешано"
+                } else {
+                    "Перемешать"
+                };
+                if ui::secondary_button(ui, shuffle_label, &palette).clicked() {
+                    if app.queue.shuffle {
+                        actions.push(Action::ToggleShuffle);
+                    } else if ids.is_empty() {
                         actions.push(Action::ShowError(
                             "Нет треков для воспроизведения".to_string(),
                         ));
                     } else {
-                        actions.push(Action::PlayListShuffled { ids: ids.clone() });
+                        actions.push(Action::PlayListShuffled {
+                            ids: (*ids).clone(),
+                        });
                     }
                 }
                 if let Some(pid) = playlist_id.as_deref() {
@@ -228,30 +240,12 @@ pub fn show(app: &mut App, ctx: &Context, actions: &mut Vec<Action>) {
                 return;
             }
 
-            // Owned rows so cover loading can borrow `app.covers` mutably.
-            let rows: Vec<Row> = ids
-                .iter()
-                .filter_map(|id| {
-                    app.library
-                        .track(id)
-                        .map(|track| Row::from_track(track, &app.library, &app.user))
-                })
-                .collect();
-            let playlist_positions: Vec<Option<usize>> = match playlist_id.as_deref() {
-                Some(pid) => {
-                    let playlist = app.user.playlist(pid);
-                    rows.iter()
-                        .map(|row| playlist.and_then(|pl| pl.position(&row.id)))
-                        .collect()
-                }
-                None => vec![None; rows.len()],
-            };
             let current_id = app.current_id.clone();
             let playing = app.engine.is_playing();
             let mut list = ListCtx {
                 palette,
                 playlist_id: playlist_id.clone(),
-                ids: ids.clone(),
+                ids: Arc::clone(&ids),
                 current_id,
                 playing,
                 actions,
@@ -264,73 +258,75 @@ pub fn show(app: &mut App, ctx: &Context, actions: &mut Vec<Action>) {
                 View::Playlist(id) => format!("list-playlist-{id}"),
                 _ => "list".to_string(),
             };
+            // Fixed column header above the virtualised list.
+            let list_width = ui.available_width();
+            column_header(ui, list_width, playlist_id.is_some(), &palette);
+            const ROW_HEIGHT: f32 = 60.0;
+            let total_rows = ids.len();
             ScrollArea::vertical()
                 .id_salt(list_key)
                 .auto_shrink([false, false])
-                .show(ui, |ui| {
+                .show_rows(ui, ROW_HEIGHT, total_rows, |ui, row_range| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    let list_width = ui.available_width();
-                    column_header(ui, list_width, playlist_id.is_some(), &palette);
-                    for (index, row) in rows.iter().enumerate() {
-                        list.track_row(ui, list_width, index, row, playlist_positions[index], app);
+                    for index in row_range {
+                        let Some(id) = ids.get(index) else {
+                            continue;
+                        };
+                        let Some(track) = app.library.track(id) else {
+                            continue;
+                        };
+                        // Build the row only for visible items (lazy loading).
+                        let row = Row::from_track(track, &app.library, &app.user);
+                        let playlist_pos = playlist_id
+                            .as_deref()
+                            .and_then(|pid| app.user.playlist(pid))
+                            .and_then(|playlist| playlist.position(&row.id));
+                        list.track_row(ui, list_width, index, &row, playlist_pos, app);
                     }
-                    ui.add_space(8.0);
                 });
         });
 }
 
-fn header_texts(app: &App, view: &View) -> (String, String, usize) {
+fn header_texts(app: &App, view: &View, shown: usize, total: usize) -> (String, String) {
     match view {
         View::Library => {
-            let total = app.library.tracks().len();
-            let shown = app.library_tracks_filtered().len();
             let subtitle = if shown == total {
-                format!("{} треков в библиотеке", total)
+                format!("{total} треков в библиотеке")
             } else {
-                format!("Найдено {} из {}", shown, total)
+                format!("Найдено {shown} из {total}")
             };
-            ("Библиотека".to_string(), subtitle, total)
+            ("Библиотека".to_string(), subtitle)
         }
         View::Favorites => {
-            let total = app
-                .library
-                .tracks()
-                .iter()
-                .filter(|t| app.user.is_liked(&t.id))
-                .count();
-            let shown = app.favorite_tracks().len();
             let subtitle = if shown == total {
-                format!("{} треков в избранном", total)
+                format!("{total} треков в избранном")
             } else {
-                format!("Найдено {} из {}", shown, total)
+                format!("Найдено {shown} из {total}")
             };
-            ("Избранное".to_string(), subtitle, total)
+            ("Избранное".to_string(), subtitle)
         }
         View::History => {
-            let total = app.user.history.len();
-            let shown = app.history_tracks().len();
             let subtitle = if shown == total {
-                format!("{} треков в истории", total)
+                format!("{total} треков в истории")
             } else {
-                format!("Найдено {} из {}", shown, total)
+                format!("Найдено {shown} из {total}")
             };
-            ("История".to_string(), subtitle, total)
+            ("История".to_string(), subtitle)
         }
         View::Playlist(id) => {
-            let (name, total) = app
+            let name = app
                 .user
                 .playlist(id)
-                .map(|p| (p.name.clone(), p.tracks.len()))
-                .unwrap_or_else(|| ("Плейлист".to_string(), 0));
-            let shown = app.playlist_tracks(id).len();
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| "Плейлист".to_string());
             let subtitle = if shown == total {
-                format!("Плейлист · {} треков", total)
+                format!("Плейлист · {total} треков")
             } else {
-                format!("Плейлист · найдено {} из {}", shown, total)
+                format!("Плейлист · найдено {shown} из {total}")
             };
-            (name, subtitle, total)
+            (name, subtitle)
         }
-        _ => (String::new(), String::new(), 0),
+        _ => (String::new(), String::new()),
     }
 }
 
@@ -350,7 +346,7 @@ fn search_box(ui: &mut Ui, width: f32, app: &mut App) -> Response {
             },
         ))
         .inner_margin(Margin::symmetric(10.0, 8.0));
-    frame
+    let response = frame
         .show(ui, |ui| {
             ui.set_width((width - 22.0).max(60.0));
             ui.horizontal(|ui| {
@@ -385,7 +381,11 @@ fn search_box(ui: &mut Ui, width: f32, app: &mut App) -> Response {
             })
             .inner
         })
-        .inner
+        .inner;
+    if response.changed() {
+        app.search_edit_at = Some(std::time::Instant::now());
+    }
+    response
 }
 
 fn sort_label(key: SortKey) -> &'static str {
@@ -432,7 +432,7 @@ fn column_header(ui: &mut Ui, width: f32, has_grip: bool, palette: &Palette) {
 struct ListCtx<'a> {
     palette: Palette,
     playlist_id: Option<String>,
-    ids: Vec<String>,
+    ids: Arc<Vec<String>>,
     current_id: Option<String>,
     playing: bool,
     actions: &'a mut Vec<Action>,
@@ -441,7 +441,7 @@ struct ListCtx<'a> {
 impl ListCtx<'_> {
     fn play_from(&mut self, index: usize) {
         self.actions.push(Action::PlayList {
-            ids: self.ids.clone(),
+            ids: (*self.ids).clone(),
             start: index,
         });
     }
@@ -573,6 +573,7 @@ impl ListCtx<'_> {
         );
 
         // Hover overlay on the cover: play/pause.
+        let mut cover_clicked = false;
         if show_covers {
             let cover_response = ui
                 .interact(cover_rect, row_id.with("cover"), Sense::click())
@@ -598,6 +599,7 @@ impl ListCtx<'_> {
                 );
             }
             if cover_response.clicked() {
+                cover_clicked = true;
                 if is_current {
                     self.actions.push(Action::TogglePlay);
                 } else {
@@ -617,7 +619,7 @@ impl ListCtx<'_> {
         } else {
             Icon::Heart
         };
-        if ui::icon_button(
+        let like_clicked = ui::icon_button(
             ui,
             like_rect,
             ("like", &row.id),
@@ -635,11 +637,11 @@ impl ListCtx<'_> {
             },
             false,
         )
-        .clicked()
-        {
+        .clicked();
+        if like_clicked {
             self.actions.push(Action::ToggleLike(row.id.clone()));
         }
-        if ui::icon_button(
+        let queue_clicked = ui::icon_button(
             ui,
             queue_rect,
             ("enqueue", &row.id),
@@ -649,10 +651,11 @@ impl ListCtx<'_> {
             "Добавить в очередь",
             false,
         )
-        .clicked()
-        {
+        .clicked();
+        if queue_clicked {
             self.actions.push(Action::Enqueue(row.id.clone()));
         }
+        let mut list_clicked = false;
         if let Some(pid) = self.playlist_id.as_deref() {
             if ui::icon_button(
                 ui,
@@ -666,6 +669,7 @@ impl ListCtx<'_> {
             )
             .clicked()
             {
+                list_clicked = true;
                 self.actions.push(Action::RemoveFromPlaylist {
                     playlist_id: pid.to_string(),
                     track_id: row.id.clone(),
@@ -753,22 +757,25 @@ impl ListCtx<'_> {
             }
         }
 
-        // Row interactions: double-click plays; right-click opens a menu.
-        if response.double_clicked() {
+        // Row interactions: a click anywhere on the row plays that track;
+        // action buttons and drag-and-drop do not trigger the row. Right-click
+        // opens the context menu.
+        let child_clicked = like_clicked || queue_clicked || list_clicked || cover_clicked;
+        if response.clicked() && !response.double_clicked() && !child_clicked {
             if is_current {
                 self.actions.push(Action::TogglePlay);
             } else {
                 self.play_from(index);
             }
         }
-        let ids = self.ids.clone();
+        let ids = Arc::clone(&self.ids);
         let playlist_id = self.playlist_id.clone();
         let row_id_string = row.id.clone();
         let actions = &mut *self.actions;
         response.context_menu(|ui| {
             if ui.button("Играть").clicked() {
                 actions.push(Action::PlayList {
-                    ids: ids.clone(),
+                    ids: (*ids).clone(),
                     start: index,
                 });
                 ui.close_menu();
