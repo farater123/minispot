@@ -1,0 +1,32 @@
+# minispot sync configuration.
+# Copy this file to `config.toml` and fill in your credentials.
+# Never commit `config.toml` or Telegram session files.
+
+# Get these at https://my.telegram.org -> API development tools.
+api_id = 123456
+api_hash = "0123456789abcdef0123456789abcdef"
+
+# Channel to parse: public @username / t.me/username, or a private invite link
+# such as https://t.me/+xxxxxxxxxxxx (the account will join it if needed).
+channel = "https://t.me/+replace_with_invite_hash"
+
+# Library directory. Relative paths are resolved from the directory containing
+# this config file. Audio is stored in `audio/`, covers in `covers/`.
+library_dir = "library"
+
+# How often `sync --daemon` checks the channel for new messages.
+interval_sec = 900
+
+# Optional: path to the grammers JSON session file.
+# Default: <data dir>/minispot/session
+# (~/.local/share/minispot/session on Linux).
+# session_path = "/home/user/.local/share/minispot/session"
+
+# Optional: SOCKS5 proxy used for Telegram connections, e.g. "socks5://127.0.0.1:9050".
+# proxy = "socks5://127.0.0.1:9050"
+
+# Optional: how many of the latest channel messages to inspect per sync pass.
+# scan_limit = 1000
+
+# Optional: rotate sync.log after this many bytes (default 5 MiB, 5 old files kept).
+# max_log_bytes = 5242880

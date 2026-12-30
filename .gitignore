@@ -1,0 +1,17 @@
+/target
+**/*.rs.bk
+
+# Local secrets and downloaded content
+config.toml
+*.session
+*.session-journal
+library/
+user_data.json
+.sync_state.json
+sync.log
+sync.log.*
+
+# Local environment
+.env
+.idea/
+.vscode/
