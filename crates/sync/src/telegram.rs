@@ -225,6 +225,24 @@ fn public_channel_username(input: &str) -> Result<String> {
     Ok(value.to_string())
 }
 
+/// Remove `*.part` files left behind by an interrupted download. Downloads are
+/// single-writer (one session file), so any leftover part file is stale.
+fn cleanup_stale_parts(audio_dir: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(audio_dir) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') && name.ends_with(".part") && fs::remove_file(entry.path()).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 fn clean_owned(value: Option<&str>) -> Option<String> {
     value
         .map(str::trim)
@@ -241,6 +259,10 @@ pub async fn sync_library(client: &Client, peer: PeerRef, paths: &Paths) -> Resu
         .with_context(|| format!("не удалось создать {}", audio_dir.display()))?;
     fs::create_dir_all(&covers_dir)
         .with_context(|| format!("не удалось создать {}", covers_dir.display()))?;
+    let cleaned = cleanup_stale_parts(&audio_dir);
+    if cleaned > 0 {
+        info!("удалено незавершённых загрузок: {cleaned}");
+    }
 
     let index_path = root.join("index.json");
     let index_existed = index_path.exists();
@@ -462,5 +484,23 @@ mod tests {
         );
         assert!(public_channel_username("https://t.me/+invite").is_err());
         assert!(public_channel_username("").is_err());
+    }
+
+    #[test]
+    fn removes_only_stale_part_files() {
+        let dir = std::env::temp_dir().join(format!("minispot-sync-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("temp dir");
+        fs::write(dir.join(".track.mp3.part"), b"partial").expect("part file");
+        fs::write(dir.join("track.mp3"), b"complete").expect("complete file");
+        fs::write(dir.join("notes.part"), b"not hidden").expect("plain file");
+
+        assert_eq!(cleanup_stale_parts(&dir), 1);
+        assert!(!dir.join(".track.mp3.part").exists());
+        assert!(dir.join("track.mp3").exists());
+        assert!(dir.join("notes.part").exists());
+        assert_eq!(cleanup_stale_parts(&dir.join("missing")), 0);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

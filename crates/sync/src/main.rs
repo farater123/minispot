@@ -3,6 +3,8 @@
 //! Uses a user account (MTProto via grammers), never a bot. The library format
 //! is shared with the player through `minispot-core`.
 
+#![forbid(unsafe_code)]
+
 mod config;
 mod dedup;
 mod logging;
