@@ -3,6 +3,51 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии — по [Semantic Versioning](https://semver.org/lang/ru/).
 
+## Android 1.0.0 — 2026-12-31
+
+### Добавлено
+
+- **Автономное Android-приложение** (`android/`, пакет `com.minispot.app`,
+  arm64-v8a, Android 8+): Kotlin + Jetpack Compose (Material 3, тёмная/светлая/
+  системная тема, акценты), Media3 ExoPlayer + MediaSessionService
+  (уведомление, наушники/Bluetooth, foreground-сервис, LRU-кэш потоков 512 МБ),
+  Room, DataStore, EncryptedSharedPreferences (Android Keystore), OkHttp,
+  WorkManager, Coil, Chaquopy (Python 3.11).
+- **Telegram**: вход по user-аккаунту (api_id/api_hash/телефон/код/2FA),
+  несколько каналов, синхронизация, выход с удалением сессии; сессия Telethon в
+  `filesDir/tg/session.db`; периодический синк WorkManager (Wi-Fi, не низкий
+  заряд), автообновление yt-dlp раз в 3 дня, обновление кэша рекомендаций.
+- **yt-dlp** (pip-пакет в Chaquopy, не youtubedl-android): поиск YouTube/YT
+  Music/SoundCloud/VK, стрим, скачивание, импорт по ссылке/плейлисту, импорт
+  CSV (Spotify/Я.Музыка/ВК/SC/YTM) с матчингом по названию/исполнителю/
+  длительности, самообновление zipapp в `filesDir/pylib`.
+- **Библиотека и плеер**: обложки, fuzzy-поиск, сортировка, избранное, история,
+  плейлисты (создание/переименование/удаление, drag-and-drop и ↑/↓),
+  мини-плеер и полноэкранный плеер, очередь, shuffle/repeat, seek, сохранение
+  позиции, обработка ошибок и повтор потока при устаревшей ссылке.
+- **ИИ**: `tooken|openai|openrouter|ollama|custom`, проверка соединения,
+  категоризация батчами по 30 треков, поиск по описанию; ключ только в
+  EncryptedSharedPreferences, маскируется в UI.
+- **Рекомендации**: локальные полки и онлайн-кандидаты через yt-dlp search,
+  скоринг, кэш 3–24 ч, офлайн-фолбэк, настройки и сброс.
+- **Настройки**: Telegram, ИИ, yt-dlp, тема/акцент, качество, кэш,
+  рекомендации, о приложении, ссылка на настройки батареи, дисклеймер при
+  первом запуске.
+- **Инфраструктура**: `android/README.md`, `.github/workflows/android.yml`
+  (unit-тесты, lint, release APK с подписью из GitHub Secrets, проверка размера
+  ≤ 80 МБ и отсутствия приватных файлов), JVM unit-тесты логики
+  (поиск/сортировка, рекомендации, CSV, провайдеры/маскирование), проверка APK в
+  `scripts/check-release.sh`.
+
+### Проверено
+
+- `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+  :app:assembleRelease` — успешно (JDK 17, Android SDK 34).
+- Release APK: 27 МБ (unsigned собран R8; подписан локальным ключом
+  `minispot-android-1.0.0.apk`, `apksigner verify` v2/v3 OK); debug APK: 47 МБ.
+- На реальном устройстве/эмуляторе не проверялось (нет в среде сборки) —
+  чек-лист в `android/README.md`.
+
 ## [1.1.0] — 2026-12-31
 
 ### Добавлено

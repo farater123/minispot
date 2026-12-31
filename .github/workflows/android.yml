@@ -1,0 +1,63 @@
+name: Android
+
+on:
+  push:
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+  pull_request:
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    env:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-home-cache-cleanup: true
+      - name: Unit tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+      - name: Lint
+        run: ./gradlew :app:lintDebug --no-daemon
+      - name: Decode keystore
+        if: env.ANDROID_KEYSTORE_BASE64 != ''
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+      - name: Build release APK
+        run: ./gradlew :app:assembleRelease --no-daemon
+      - name: Rename artifact
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/release/app-release*.apk out/minispot-android-1.0.0.apk
+      - name: Check APK size and contents
+        run: |
+          APK=out/minispot-android-1.0.0.apk
+          SIZE=$(stat -c%s "$APK")
+          echo "APK size: $SIZE bytes"
+          if [ "$SIZE" -gt $((80 * 1024 * 1024)) ]; then echo "APK larger than 80 MB"; exit 1; fi
+          if unzip -l "$APK" | grep -Ei '(^|/)(config\.toml|user_data\.json|session\.db|library/|cache/)|(^|/)[^/]+\.(mp3|m4a|flac|ogg|opus|wav|aac)$'; then
+            echo "Forbidden private file in APK"; exit 1
+          fi
+          echo "OK"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: minispot-android-1.0.0
+          path: android/out/minispot-android-1.0.0.apk

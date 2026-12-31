@@ -151,3 +151,27 @@
 - Проверка подлинности загружаемого `yt-dlp` ограничена HTTPS GitHub и размером
   файла; контрольная сумма не проверяется (GitHub не публикует стабильную
   сумму для `latest/download`).
+
+## Android 1.0.0
+
+Дата: 2026-12-31. Сборка и проверка: JDK 17 (`/home/w/.local/jdk/jdk-17.0.21.1+2`),
+Android SDK platform 34 / build-tools 34.0.0, Gradle 8.9.
+
+- `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+  :app:assembleRelease` — `BUILD SUCCESSFUL`; lint: 0 ошибок (26 исправленных
+  `UnsafeOptInUsageError` Media3, 73 предупреждения).
+- JVM unit-тесты (7): fuzzy-поиск и сортировка, локальные полки рекомендаций,
+  фильтрация/ранжирование внешних кандидатов, ограничение запросов (3–5),
+  CSV Spotify и строк «Artist - Title», провайдеры ИИ и маскирование ключей.
+- Release APK `minispot-android-1.0.0.apk`: 27 МБ (лимит 80 МБ), R8 +
+  shrinkResources, arm64-v8a; debug APK 47 МБ. `apksigner verify`: v2/v3 OK
+  (локальный keystore вне репозитория; в CI — секреты GitHub).
+- В APK нет `config.toml`, `user_data.json`, `session.db`, `library/`, аудио и
+  ключей; Python-модули (Telethon, yt-dlp, mutagen, requests) зафиксированы по
+  версиям в `android/app/build.gradle.kts`.
+- Приватность: `allowBackup="false"`, backup-правила исключают данные,
+  API-ключ и `api_hash` — в EncryptedSharedPreferences (Android Keystore),
+  подписанные URL потоков не логируются, телеметрии/рекламы нет.
+- Ограничение среды: нет Android-эмулятора/устройства, поэтому UI, реальный
+  вход в Telegram (требует интерактивного кода) и воспроизведение на устройстве
+  не проверялись; чек-лист ручной проверки — в `android/README.md`.

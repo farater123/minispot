@@ -77,6 +77,20 @@ for artifact in "$@"; do
     err "artifact $artifact contains forbidden files:"
     printf '%s\n' "$bad" >&2
   fi
+  # Android APK: inspect the archive contents and size limit.
+  if [ -f "$artifact" ] && [ "${artifact##*.}" = "apk" ]; then
+    size="$(stat -c%s "$artifact" 2>/dev/null || stat -f%z "$artifact")"
+    if [ "$size" -gt $((80 * 1024 * 1024)) ]; then
+      err "APK $artifact is larger than 80 MB ($size bytes)"
+    fi
+    apk_bad="$(unzip -l "$artifact" 2>/dev/null | grep -Ei \
+      '(^|/)(config\.toml|user_data\.json|session\.db|library/|cache/)|(^|/)[^/]+\.(mp3|m4a|flac|ogg|opus|wav|aac)$' \
+      || true)"
+    if [ -n "$apk_bad" ]; then
+      err "APK $artifact contains forbidden entries:"
+      printf '%s\n' "$apk_bad" >&2
+    fi
+  fi
 done
 
 if [ "$fail" -ne 0 ]; then

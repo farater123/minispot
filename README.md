@@ -4,7 +4,8 @@
 Telegram, импортом по ссылке, онлайн-прослушиванием и опциональным ИИ.
 
 [English version](README.en.md) · [FAQ](FAQ.md) · [Приватность](PRIVACY.md) ·
-[Дисклеймер](DISCLAIMER.md) · [Changelog](CHANGELOG.md)
+[Дисклеймер](DISCLAIMER.md) · [Changelog](CHANGELOG.md) ·
+[Android-приложение](android/README.md)
 
 ## Состав
 
@@ -113,6 +114,44 @@ Telegram, импортом по ссылке, онлайн-прослушива�
   Рекомендации, Данные (очистка кэша, пересборка `index.json`, экспорт/импорт
   `user_data.json`).
 
+## Android-приложение
+
+Автономное приложение для Android 8+ (arm64-v8a) в `android/`: Kotlin +
+Jetpack Compose (Material 3), Media3 ExoPlayer/MediaSessionService, Room,
+DataStore + EncryptedSharedPreferences, OkHttp, WorkManager, Coil, Chaquopy
+(Python 3.11: Telethon, yt-dlp, mutagen, requests). Сервер/ПК не нужен.
+
+- **Библиотека и плеер**: обложки, fuzzy-поиск, сортировка, избранное,
+  история, плейлисты с drag-and-drop, очередь, shuffle/repeat, мини- и
+  полноэкранный плеер, уведомление, сохранение позиции, LRU-кэш потоков 512 МБ.
+- **Telegram**: вход по user-аккаунту (api_id/api_hash/телефон/код/2FA),
+  выбор каналов, синхронизация, выход с удалением сессии; сессия в
+  `filesDir/tg/session.db`; периодический синк через WorkManager (только Wi-Fi
+  и не при низком заряде).
+- **yt-dlp**: поиск (YouTube/YT Music/SoundCloud/VK), стрим, скачивание,
+  импорт по ссылке/плейлисту, импорт CSV (Spotify/Я.Музыка/ВК/SC/YTM) с
+  матчингом, автообновление zipapp в `filesDir/pylib` (без переустановки APK).
+- **ИИ**: провайдеры `tooken|openai|openrouter|ollama|custom`, ключ только в
+  EncryptedSharedPreferences, проверка соединения, категоризация батчами по 30,
+  поиск по описанию (локальные кандидаты + yt-dlp).
+- **Рекомендации**: локальные полки и онлайн-кандидаты через yt-dlp search,
+  скоринг, кэш 3–24 ч (по умолчанию 6 ч), офлайн-фолбэк с пометкой.
+- **Приватность**: без телеметрии/рекламы, подписанные URL не логируются,
+  `allowBackup="false"`, в APK нет ключей, сессий и музыки.
+
+Сборка (JDK 17, Android SDK platform 34, build-tools 34.0.0):
+
+```bash
+cd android
+echo "sdk.dir=/path/to/android-sdk" > local.properties
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+./gradlew :app:assembleRelease   # R8, arm64-v8a, подпись из env/секретов CI
+```
+
+APK релиза: `minispot-android-1.0.0.apk` (~27 МБ). Подробности — установка,
+настройка Telegram/ИИ, разрешения, батарея, FAQ, дисклеймер, удаление данных,
+чек-лист проверки на устройстве — в [android/README.md](android/README.md).
+
 ## Структура репозитория
 
 ```
@@ -120,6 +159,7 @@ crates/core        общие типы и логика (thiserror, reqwest+rustl
 crates/importers   yt-dlp, Spotify, загрузка в библиотеку (lofty, sha2)
 crates/sync        синхронизатор Telegram (anyhow, tokio, tracing, grammers)
 crates/player      плеер (egui/eframe, rodio, symphonia, souvlaki)
+android/           Android-приложение (Kotlin/Compose/Media3/Chaquopy)
 assets/            иконка окна и обложка по умолчанию
 scripts/           ci.sh, check-release.sh, install.sh, build-linux-release.sh,
                    package-windows.ps1, minispot.iss
@@ -254,8 +294,12 @@ sync --config config.toml import --url "https://music.youtube.com/playlist?list=
   `user_data.json`, логов, музыки и `yt-dlp`.
 - Windows: `scripts/package-windows.ps1` собирает zip и (при наличии Inno Setup)
   установщик `.exe` с ярлыками; см. `scripts/minispot.iss`.
-- GitHub Actions: `ci.yml` (fmt/clippy/test на Linux и Windows) и `release.yml`
-  (сборка артефактов по тегу `v*`).
+- GitHub Actions: `ci.yml` (fmt/clippy/test на Linux и Windows), `release.yml`
+  (сборка артефактов по тегу `v*`) и `android.yml` (unit-тесты, lint и release
+  APK; подпись — из секретов `ANDROID_KEYSTORE_BASE64`,
+  `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`).
+- APK проверяется `scripts/check-release.sh` и CI: размер ≤ 80 МБ, внутри нет
+  `config.toml`, `user_data.json`, `session.db`, `library/` и аудиофайлов.
 - Подробности: [PRIVACY.md](PRIVACY.md), [DISCLAIMER.md](DISCLAIMER.md),
   [FAQ.md](FAQ.md), [AUDIT.md](AUDIT.md).
 
@@ -271,6 +315,10 @@ sync --config config.toml import --url "https://music.youtube.com/playlist?list=
 - Без `ffmpeg` yt-dlp сохраняет лучший поток (m4a/webm/opus); mp3 128/192/320 —
   только при наличии `ffmpeg`.
 - Spotify не отдаёт аудио: треки сопоставляются на YouTube и помечаются как match.
+- Android: `./gradlew :app:testDebugUnitTest :app:lintDebug` зелёные, debug и
+  release APK собираются (27–47 МБ); проверка на реальном устройстве/эмуляторе
+  в среде сборки недоступна — сценарии устройства перечислены в
+  `android/README.md`.
 - Проверка на чистых Windows/Ubuntu/Debian VM и публикация GitHub-релиза требуют
   соответствующих окружений; в CI подготовлены автоматические сборки.
 

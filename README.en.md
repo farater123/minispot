@@ -4,7 +4,8 @@ A minimalist desktop music player for a local library, with Telegram sync,
 link import, online streaming and optional AI features.
 
 [Русская версия](README.md) · [FAQ](FAQ.md) · [Privacy](PRIVACY.md) ·
-[Disclaimer](DISCLAIMER.md) · [Changelog](CHANGELOG.md)
+[Disclaimer](DISCLAIMER.md) · [Changelog](CHANGELOG.md) ·
+[Android app](android/README.md)
 
 ## Crates
 
@@ -109,6 +110,44 @@ link import, online streaming and optional AI features.
 - UI editing: Telegram, Import, AI, Appearance, Player, Recommendations, Data
   (clear caches, rebuild `index.json`, export/import `user_data.json`).
 
+## Android app
+
+A standalone Android 8+ app (arm64-v8a) in `android/`: Kotlin + Jetpack Compose
+(Material 3), Media3 ExoPlayer/MediaSessionService, Room, DataStore +
+EncryptedSharedPreferences, OkHttp, WorkManager, Coil, Chaquopy (Python 3.11:
+Telethon, yt-dlp, mutagen, requests). No server or PC required.
+
+- **Library and player**: covers, fuzzy search, sorting, favourites, history,
+  playlists with drag-and-drop, queue, shuffle/repeat, mini and full-screen
+  player, notification, position persistence, 512 MB LRU stream cache.
+- **Telegram**: user-account login (api_id/api_hash/phone/code/2FA), channel
+  selection, sync, logout with session removal; session in
+  `filesDir/tg/session.db`; periodic WorkManager sync (Wi-Fi only, battery not
+  low).
+- **yt-dlp**: search (YouTube/YT Music/SoundCloud/VK), stream, download, import
+  by link/playlist, CSV library import (Spotify/Yandex/VK/SC/YTM) with matching,
+  zipapp self-update in `filesDir/pylib` (no APK reinstall).
+- **AI**: `tooken|openai|openrouter|ollama|custom`, key only in
+  EncryptedSharedPreferences, connection check, batch categorization (30 tracks),
+  description search (local candidates + yt-dlp).
+- **Recommendations**: local shelves and online candidates via yt-dlp search,
+  scoring, 3–24 h cache (default 6 h), offline fallback marked as cached.
+- **Privacy**: no telemetry/ads, signed URLs are never logged,
+  `allowBackup="false"`, no keys/sessions/music inside the APK.
+
+Build (JDK 17, Android SDK platform 34, build-tools 34.0.0):
+
+```bash
+cd android
+echo "sdk.dir=/path/to/android-sdk" > local.properties
+./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+./gradlew :app:assembleRelease   # R8, arm64-v8a, signing from env/CI secrets
+```
+
+Release APK: `minispot-android-1.0.0.apk` (~27 MB). Details — install, Telegram/AI
+setup, permissions, battery, FAQ, disclaimer, data deletion and the on-device
+checklist — are in [android/README.md](android/README.md) (Russian).
+
 ## Build
 
 Requires Rust 1.78+ (edition 2021). Linux system packages:
@@ -184,8 +223,12 @@ Extra key profiles: `[[ai.keys]]`.
   `user_data.json`, logs, music or `yt-dlp`.
 - Windows: `scripts/package-windows.ps1` builds a zip and (if Inno Setup is
   installed) an `.exe` installer with shortcuts; see `scripts/minispot.iss`.
-- GitHub Actions: `ci.yml` (fmt/clippy/test on Linux and Windows) and
-  `release.yml` (artifacts on `v*` tags).
+- GitHub Actions: `ci.yml` (fmt/clippy/test on Linux and Windows), `release.yml`
+  (artifacts on `v*` tags) and `android.yml` (unit tests, lint and release APK;
+  signing from `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
+  `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` secrets).
+- The APK is checked by `scripts/check-release.sh` and CI: ≤ 80 MB, no
+  `config.toml`, `user_data.json`, `session.db`, `library/` or audio files.
 - Details: [PRIVACY.md](PRIVACY.md), [DISCLAIMER.md](DISCLAIMER.md),
   [FAQ.md](FAQ.md), [AUDIT.md](AUDIT.md).
 
@@ -200,6 +243,9 @@ Extra key profiles: `[[ai.keys]]`.
 - Without `ffmpeg`, yt-dlp saves the best stream (m4a/webm/opus); mp3 128/192/320
   requires `ffmpeg`.
 - Spotify does not provide audio: tracks are matched on YouTube and marked as match.
+- Android: `./gradlew :app:testDebugUnitTest :app:lintDebug` are green, debug
+  and release APKs build (27–47 MB); no device/emulator was available in the
+  build environment, so on-device scenarios are listed in `android/README.md`.
 - Clean-VM checks on Windows/Ubuntu/Debian and publishing a GitHub release require
   the respective environments; CI is configured to build artifacts automatically.
 
