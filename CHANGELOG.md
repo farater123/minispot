@@ -39,6 +39,14 @@
   (поиск/сортировка, рекомендации, CSV, провайдеры/маскирование), проверка APK в
   `scripts/check-release.sh`.
 
+### Исправлено
+
+- Запуск Python на устройстве: `MinispotApp` теперь наследует `PyApplication`
+  и при необходимости вызывает `Python.start(AndroidPlatform(this))` до
+  `PythonBridge.configure` (устраняет ошибку «Cannot use GenericPlatform on
+  Android»). Подпись вкладки рекомендаций сокращена до «Подборки», чтобы не
+  обрезалась в нижней навигации.
+
 ### Проверено
 
 - `./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug

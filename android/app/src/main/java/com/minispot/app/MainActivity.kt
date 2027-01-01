@@ -74,7 +74,7 @@ class MainActivity : ComponentActivity() {
 private enum class Tab(val label: String, val icon: ImageVector) {
     Library("Библиотека", Icons.Default.LibraryMusic),
     Search("Поиск", Icons.Default.Search),
-    Recs("Рекомендации", Icons.Default.Explore),
+    Recs("Подборки", Icons.Default.Explore),
     Playlists("Плейлисты", Icons.Default.PlaylistPlay),
     Settings("Настройки", Icons.Default.Settings),
 }

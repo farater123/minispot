@@ -172,6 +172,12 @@ Android SDK platform 34 / build-tools 34.0.0, Gradle 8.9.
 - Приватность: `allowBackup="false"`, backup-правила исключают данные,
   API-ключ и `api_hash` — в EncryptedSharedPreferences (Android Keystore),
   подписанные URL потоков не логируются, телеметрии/рекламы нет.
+- По скриншоту с устройства (2027-01-02) выявлена и исправлена ошибка
+  `Cannot use GenericPlatform on Android`: приложение переведено на
+  `PyApplication` + явный `Python.start(AndroidPlatform(this))` перед
+  `PythonBridge.configure`; вкладка рекомендаций сокращена до «Подборки».
+  После исправления APK пересобран, подписан и заменён в релизе
+  `android-v1.0.0`.
 - Ограничение среды: нет Android-эмулятора/устройства, поэтому UI, реальный
   вход в Telegram (требует интерактивного кода) и воспроизведение на устройстве
   не проверялись; чек-лист ручной проверки — в `android/README.md`.

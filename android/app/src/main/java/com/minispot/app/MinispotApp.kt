@@ -1,6 +1,5 @@
 package com.minispot.app
 
-import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
@@ -9,6 +8,9 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.chaquo.python.Python
+import com.chaquo.python.android.AndroidPlatform
+import com.chaquo.python.android.PyApplication
 import com.minispot.app.ai.AiClient
 import com.minispot.app.bridge.PythonBridge
 import com.minispot.app.data.AppDatabase
@@ -19,7 +21,7 @@ import com.minispot.app.player.PlaybackManager
 import com.minispot.app.work.SyncWorker
 import java.util.concurrent.TimeUnit
 
-class MinispotApp : Application() {
+class MinispotApp : PyApplication() {
     lateinit var db: AppDatabase
         private set
     lateinit var settings: SettingsStore
@@ -41,7 +43,10 @@ class MinispotApp : Application() {
         secure = SecureStore(this)
         repository = LibraryRepository(this, db)
         ai = AiClient()
-        runCatching { PythonBridge.configure(repository.pylibDir.absolutePath) }
+        if (!Python.isStarted()) {
+            Python.start(AndroidPlatform(this))
+        }
+        PythonBridge.configure(repository.pylibDir.absolutePath)
         playback = PlaybackManager(this)
         createChannels()
         scheduleSync()
